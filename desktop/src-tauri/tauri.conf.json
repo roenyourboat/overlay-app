@@ -15,6 +15,18 @@
         "title": "Overlay",
         "width": 440,
         "height": 340
+      },
+      {
+        "label": "overlay",
+        "url": "index.html#/overlay",
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false,
+        "focus": false,
+        "shadow": false,
+        "resizable": false
       }
     ],
     "security": {

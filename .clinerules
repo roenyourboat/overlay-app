@@ -1,0 +1,26 @@
+Work one unchecked box at a time, top to bottom, in docs/PLAN.md.
+Do not ask for confirmation. Do not stop between boxes.
+
+For each box:
+1. Read the files it touches BEFORE editing. Never guess file contents.
+2. Make the smallest edit that satisfies the box.
+3. Run the gate from the repo root, with the parentheses:
+   (cd desktop/src-tauri && ~/.cargo/bin/cargo check)
+   (cd desktop && pnpm build)
+   If web/ changed, also: (cd web && pnpm build)
+4. If the gate fails: read the error, fix it, re-run. Max 3 attempts,
+   then stop and report the exact error text.
+5. Tick the box in docs/PLAN.md.
+6. Commit: git add -A && git commit -m "day N: <short item name>"
+
+Hard rules:
+- Never replace lib.rs, main.rs, App.tsx or main.tsx wholesale. Add lines;
+  change an existing line only where the box says to.
+- Windows-only code goes behind #[cfg(windows)]. The app must still build
+  on macOS.
+- Add the "overlay" window to tauri.conf.json. Never modify the existing
+  window entry (it has no label; Tauri calls it "main").
+- Never delete tests. Never force-push. Never touch .env files.
+- When the current day's boxes are all ticked, STOP and report.
+  Summarize: files changed, gate result, anything you could not do.
+  Do not begin the next day.

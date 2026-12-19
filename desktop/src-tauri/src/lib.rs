@@ -1,4 +1,6 @@
 mod session;
+mod hook;
+mod window_flags;
 
 use tauri::{
     AppHandle, Manager, RunEvent, WindowEvent,
@@ -48,7 +50,20 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(session::Session::default())
-        .setup(|app| Ok(add_tray(app.handle())?))
+        .setup(|app| {
+            add_tray(app.handle()).expect("error adding tray");
+
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window("overlay") {
+                use window_flags::apply_overlay_styles;
+                apply_overlay_styles(window.id() as isize);
+            }
+
+            #[cfg(target_os = "windows")]
+            hook::start(app.handle().clone());
+
+            Ok(())
+        })
         // Closing the window leaves the app in the tray; Quit is in the tray's menu.
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {

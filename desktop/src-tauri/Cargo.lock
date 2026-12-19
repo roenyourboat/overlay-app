@@ -688,6 +688,7 @@ version = "0.1.0"
 dependencies = [
  "keyring",
  "machine-uid",
+ "once_cell",
  "reqwest",
  "serde",
  "serde_json",
@@ -695,6 +696,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-opener",
+ "windows",
 ]
 
 [[package]]
