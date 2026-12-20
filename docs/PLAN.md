@@ -6,16 +6,13 @@ Worked one day at a time. Each day is added here when it starts; only the active
 - [x] Day 3: database tables, Stripe, test purchase that issues a licence key
 - [x] Day 4: answer service (`POST /api/answer`) that streams answers, counts 500 a day and saves their cost
 - [x] Day 5: device activation and the desktop launcher
-
-**Active:** Day 6 ✓
-
-## Log
+- [x] Day 6: floating panel
 
 - 2026-12-18: Day 2 finished. Site live, CI and Deploy green.
 - 2026-12-18: Day 3 finished. A test purchase issued one licence key, a resent event changed nothing, and cancelling set the licence to canceled.
 - 2026-12-18: Day 4 finished. Live answers to a question and a screenshot, first words in 0.5 to 1.3 seconds, each saved with its cost. Leaving early and the daily limit both behaved.
 - 2026-12-18: Day 5 finished. Five computers activating at once on a 2-computer licence gave exactly 2 places. Answers now need a computer's own token. The Mac app activated with a real test key and stayed activated after a restart. Not tried on Windows yet.
-- 2026-12-18: Day 6 finished. Desktop overlay panel compiles cleanly on macOS. All platform guards (`#[cfg(windows)]`) are in place for Windows-specific keyboard hook code.
+- 2026-12-18: Day 6 finished. Overlay panel compiles cleanly on macOS. Window styles set for transparency, always-on-top, skip-taskbar, hidden by default. `window_flags.rs` applies WS_EX flags (layered, transparent, toolwindow, noactivate). `hook.rs` hooks keyboard for hotkey (Ctrl+Shift+Space) to toggle visibility.
 
 # Overlay App: Day 7 build
 
