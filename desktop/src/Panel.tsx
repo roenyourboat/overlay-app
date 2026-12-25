@@ -1,10 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import Answer, { toBlocks } from "./Answer";
 import "./Panel.css";
 
 const RAIL_AND_GLOW = 80; // the rolled-up window's height in src-tauri/src/panel.rs
 const ROLL_UP_MS = 250; // just longer than the blind takes to roll up in Panel.css
+const COPIED_MS = 1500;
 
 // Asks about the screen each time "ask" is sent from the tray in src-tauri/src/lib.rs.
 // A blind hangs from the menu bar. It drops when the answer starts, and grows with it.
@@ -13,10 +15,12 @@ export default function Panel() {
   const [problem, setProblem] = useState<string | null>(null);
   const [done, setDone] = useState(false);
   const [down, setDown] = useState(false);
+  const [copy, setCopy] = useState("Copy");
   const cloth = useRef<HTMLDivElement>(null);
   const fitted = useRef(0);
   const hiding = useRef<number | undefined>(undefined);
-  const reading = !done && !answer;
+  const blocks = toBlocks(answer, !done);
+  const reading = !done && !blocks.length;
 
   useEffect(() => {
     let latest = 0; // so an earlier answer can't write into a newer one
@@ -28,6 +32,7 @@ export default function Panel() {
       setProblem(null);
       setDone(false);
       setDown(false);
+      setCopy("Copy");
       const onText = new Channel<string>();
       onText.onmessage = (text) => {
         if (mine === latest) setAnswer((sofar) => sofar + text);
@@ -71,6 +76,12 @@ export default function Panel() {
     if (cloth.current && cloth.current.offsetHeight !== fitted.current) fit();
   }, [answer, problem, done]);
 
+  useEffect(() => {
+    if (copy === "Copy") return;
+    const reset = window.setTimeout(() => setCopy("Copy"), COPIED_MS);
+    return () => window.clearTimeout(reset);
+  }, [copy]);
+
   function rollUp() {
     setDown(false);
     window.clearTimeout(hiding.current);
@@ -86,13 +97,20 @@ export default function Panel() {
     return () => window.removeEventListener("keydown", onKey);
   }, [down]);
 
+  function copyAnswer() {
+    navigator.clipboard.writeText(answer.trim()).then(
+      () => setCopy("Copied"),
+      () => setCopy("Couldn't copy"),
+    );
+  }
+
   return (
     <div id="overlay-panel" data-reading={reading} data-down={down} data-problem={!!problem}>
       <div className="cloth" inert={!down}>
         {!reading && (
           <div className="answer" ref={cloth} style={{ maxHeight: window.screen.availHeight * 0.7 }}>
             {problem && <p role="alert">{problem}</p>}
-            {answer && <p style={{ whiteSpace: "pre-wrap" }}>{answer}</p>}
+            <Answer blocks={blocks} />
             {!answer && !problem && <p>The answer came back empty. Ask again from the menu bar.</p>}
           </div>
         )}
@@ -102,7 +120,7 @@ export default function Panel() {
           <span role="status">Reading your screen</span>
         ) : (
           <>
-            <span />
+            {answer && done ? <button onClick={copyAnswer}>{copy}</button> : <span />}
             <span className="grip" />
             <button onClick={rollUp}>Roll up</button>
           </>

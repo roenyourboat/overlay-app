@@ -61,6 +61,67 @@
   margin-top: 14px;
 }
 
+.answer .lead {
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.answer .lead.short {
+  font-size: 28px;
+  line-height: 1.25;
+}
+
+.answer .lead + * {
+  margin-top: 18px;
+}
+
+/* The number hangs in the margin, so the steps line up with the answer. */
+.answer .step {
+  position: relative;
+}
+
+.answer .number {
+  position: absolute;
+  right: 100%;
+  width: 28px;
+  color: var(--mark);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 23px;
+  text-align: center;
+}
+
+/* Working and code cross the whole blind, close to the step they belong to. */
+.answer .working {
+  margin: 10px -28px 0;
+  padding: 10px 28px;
+  overflow-x: auto;
+  background: var(--open);
+}
+
+.answer pre {
+  font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace;
+}
+
+.answer code {
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+}
+
+.answer math {
+  font-size: 1.08em;
+}
+
+.answer .working math {
+  font-size: 19px;
+}
+
+/* Lines the working up with the text on the left. */
+.answer math.tml-display {
+  width: fit-content;
+}
+
 .rail {
   position: relative;
   box-sizing: border-box;
