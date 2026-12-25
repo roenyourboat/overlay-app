@@ -2,6 +2,7 @@ mod answer;
 mod panel;
 mod region;
 mod session;
+mod update;
 
 use tauri::{
     AppHandle, Emitter, Manager, RunEvent, WindowEvent,
@@ -67,6 +68,7 @@ fn add_tray(app: &AppHandle) -> tauri::Result<()> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(session::Session::default())
         .setup(|app| Ok(add_tray(app.handle())?))
         // Closing the window leaves the app in the tray; Quit is in the tray's menu.
@@ -84,6 +86,8 @@ pub fn run() {
             panel::fit_panel,
             panel::hide_panel,
             panel::pointer_over_panel,
+            update::check_update,
+            update::install_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
