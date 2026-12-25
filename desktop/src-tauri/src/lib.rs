@@ -74,6 +74,7 @@ pub fn run() {
             answer::ask_image,
             panel::fit_panel,
             panel::hide_panel,
+            panel::pointer_over_panel,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

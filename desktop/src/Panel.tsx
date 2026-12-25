@@ -7,6 +7,7 @@ import "./Panel.css";
 const RAIL_AND_GLOW = 80; // the rolled-up window's height in src-tauri/src/panel.rs
 const ROLL_UP_MS = 250; // just longer than the blind takes to roll up in Panel.css
 const COPIED_MS = 1500;
+const AUTO_HIDE_MS = 30_000;
 
 // Asks about the screen each time "ask" is sent from the tray in src-tauri/src/lib.rs.
 // A blind hangs from the menu bar. It drops when the answer starts, and grows with it.
@@ -87,6 +88,26 @@ export default function Panel() {
     window.clearTimeout(hiding.current);
     hiding.current = window.setTimeout(() => invoke("hide_panel"), ROLL_UP_MS);
   }
+
+  // Rolls up by itself some time after the answer ends, counting again from the start whenever
+  // the pointer is over the panel. A problem stays, because it can take a while to act on.
+  // The count waits until the answer can be seen: with an app in full screen in front, it can't.
+  // Goes by the clock, because the system can slow a page's timers down.
+  useEffect(() => {
+    if (!done || !down || !answer || problem) return;
+    let current = true;
+    let hideAt = document.hidden ? undefined : Date.now() + AUTO_HIDE_MS;
+    const tick = window.setInterval(async () => {
+      if (!hideAt && document.hidden) return;
+      const over = await invoke<boolean>("pointer_over_panel").catch(() => false);
+      if (over || !hideAt) hideAt = Date.now() + AUTO_HIDE_MS;
+      else if (current && Date.now() >= hideAt) rollUp();
+    }, 1000);
+    return () => {
+      current = false;
+      window.clearInterval(tick);
+    };
+  }, [done, down, answer, problem]);
 
   useEffect(() => {
     if (!down) return;
