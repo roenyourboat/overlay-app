@@ -4,6 +4,7 @@ import { geminiModel, MODES, type Question, streamAnswer } from "@/lib/ai/gemini
 import { costUsd } from "@/lib/answer/pricing";
 import { type AnswerRow, consumeQuota, DAILY_CAP, recordAnswer } from "@/lib/answer/quota";
 import { type Device, findDevice } from "@/lib/device/auth";
+import { tooMany } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -29,6 +30,9 @@ export async function POST(req: Request) {
     const token = req.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
     const device = await findDevice(token, "access");
     if ("code" in device) return refuse(device.code, device.message);
+    if (await tooMany("ANSWER_LIMITER", device.id)) {
+      return refuse(429, "That's a lot of questions at once. Please wait a minute.", { "retry-after": "60" });
+    }
 
     const body = Body.safeParse(await req.json().catch(() => null));
     if (!body.success) return refuse(400, body.error.issues[0].message);

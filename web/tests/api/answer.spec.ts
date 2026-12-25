@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import { type Call, fakeFetch } from "./fake-fetch";
 import { POST } from "@/app/api/answer/route";
@@ -90,6 +91,39 @@ test("the daily limit stops the request before it costs anything", async () => {
   const res = await ask().finally(net.restore);
   expect(res.status).toBe(402);
   expect(askedGoogle(net.calls)).toBe(false);
+});
+
+test("a computer that asks too fast is refused, and it isn't counted or sent to Google", async () => {
+  const holder = globalThis as Record<symbol, unknown>;
+  const cloudflare = Symbol.for("__cloudflare-context__");
+  const seen: string[] = [];
+  // Stands in for Cloudflare, allowing each computer one question.
+  const limit = async ({ key }: { key: string }) => ({ success: !seen.includes(key) && !!seen.push(key) });
+  holder[cloudflare] = { env: { ANSWER_LIMITER: { limit } }, ctx: {}, cf: {} };
+  try {
+    const first = fakeFetch(world());
+    await (await ask()).text().finally(first.restore);
+
+    const second = fakeFetch(world());
+    const refused = await ask().finally(second.restore);
+    expect(refused.status).toBe(429);
+    expect(refused.headers.get("retry-after")).toBe("60");
+    expect(await refused.json()).toEqual({ error: "That's a lot of questions at once. Please wait a minute." });
+    expect(askedGoogle(second.calls)).toBe(false);
+    expect(second.calls.some((c) => c.url.includes("/rpc/"))).toBe(false);
+
+    const other = fakeFetch(world({ device: { id: "dev_2" } }));
+    const answered = await ask();
+    await answered.text().finally(other.restore);
+    expect(answered.status).toBe(200);
+  } finally {
+    delete holder[cloudflare];
+  }
+});
+
+// Without this entry, nothing would be limited and nothing would say so.
+test("Cloudflare is told the limit on questions", () => {
+  expect(readFileSync("wrangler.jsonc", "utf8")).toMatch(/"ANSWER_LIMITER".*"limit": 10, "period": 60/);
 });
 
 for (const [name, newline] of [["CRLF", "\r\n"], ["LF", "\n"]]) {
