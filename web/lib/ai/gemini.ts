@@ -38,14 +38,23 @@ const failure = (code = 500) => new (code < 500 ? Final : Error)(`google ${code}
 // Google asks for a short wait before trying again.
 const RETRY_AFTER_MS = 500;
 
+// Whether a reply has got past its working, which the app leaves out. Matches answer_in in
+// desktop/src-tauri/src/answer.rs.
+function hasAnswer(reply: string): boolean {
+  const text = reply.trimStart();
+  return text.startsWith("<work>") ? /<\/work>\s*\S/.test(text) : !"<work>".startsWith(text);
+}
+
 // Yields the answer piece by piece, with running token totals in between, then why Google
 // stopped: "STOP" for a whole answer, anything else (like "MAX_TOKENS") for part of one.
-// If Google fails before sending any text, asks it once more, unless that can't help.
+// Any working is held back and sent with the start of the answer. So if Google fails before
+// then, the customer has seen nothing, and it is asked once more, unless that can't help.
 // Throws if there is still no answer, and stops Google when `signal` aborts.
 export async function* streamAnswer(q: Question, signal: AbortSignal): AsyncGenerator<Piece> {
   let total = { inputTokens: 0, outputTokens: 0 };
   for (let retried = false; ; retried = true) {
     const before = total;
+    let held = "";
     let answered = false;
     try {
       for await (const piece of askGoogle(q, signal)) {
@@ -55,9 +64,15 @@ export async function* streamAnswer(q: Question, signal: AbortSignal): AsyncGene
             outputTokens: before.outputTokens + piece.outputTokens,
           };
           yield total;
-        } else {
-          answered ||= "text" in piece;
+        } else if (answered) {
           yield piece;
+        } else if ("text" in piece) {
+          held += piece.text;
+          answered = hasAnswer(held);
+          if (answered) yield { text: held };
+        } else {
+          // No answer for no given reason may not happen again. A blocked picture will.
+          throw new (["STOP", "unknown"].includes(piece.finish) ? Error : Final)(`no answer: ${piece.finish}`);
         }
       }
       return;
@@ -98,7 +113,6 @@ async function* askGoogle(q: Question, signal: AbortSignal): AsyncGenerator<Piec
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
-  let answered = false;
   let reason = "unknown";
   try {
     while (true) {
@@ -126,17 +140,12 @@ async function* askGoogle(q: Question, signal: AbortSignal): AsyncGenerator<Piec
         const candidate = msg.candidates?.[0];
         reason = candidate?.finishReason ?? msg.promptFeedback?.blockReason ?? reason;
         const text = candidate?.content?.parts?.map((p) => p.text ?? "").join("");
-        if (text) {
-          answered = true;
-          yield { text };
-        }
+        if (text) yield { text };
       }
       if (done) break;
     }
   } finally {
     await reader.cancel().catch(() => {});
   }
-  // An empty reply for no given reason may not be empty next time. A blocked picture will be.
-  if (!answered) throw new (["STOP", "unknown"].includes(reason) ? Error : Final)(`no text: ${reason}`);
   yield { finish: reason };
 }

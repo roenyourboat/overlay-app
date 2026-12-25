@@ -192,7 +192,7 @@ test("a reply with no text is an error, not a blank answer", async () => {
   const net = fakeFetch(world({ google: () => ({ body: blocked }) }));
   const body = frames(await (await ask()).text().finally(net.restore));
   expect(body.some((f) => f.e)).toBe(true);
-  expect(saved(net.calls)[0]).toMatchObject({ status: "error", error: "no text: SAFETY" });
+  expect(saved(net.calls)[0]).toMatchObject({ status: "error", error: "no answer: SAFETY" });
 });
 
 const askedTimes = (calls: Call[]) => calls.filter((c) => c.url.includes("googleapis.com")).length;
@@ -207,6 +207,10 @@ for (const [name, fails] of [
   ["fails inside the stream", () => ({ body: googleError(500) })],
   ["sends nothing", () => ({ body: chunk("", "\r\n", "STOP") })],
   ["drops the connection", () => { throw new TypeError("fetch failed"); }],
+  ["fails as its working starts", () => ({ body: chunk("<wo") + googleError(503) })],
+  ["fails partway through its working", () => ({ body: chunk("<work>3 x ") + chunk("24") + googleError(503) })],
+  ["stops partway through its working", () => ({ body: chunk("<work>3 x ") })],
+  ["sends its working but no answer", () => ({ body: chunk("<work>3 x 24</work>\n", "\r\n", "STOP") })],
 ] as [string, Google][]) {
   test(`when Google ${name}, it is asked once more and the customer only sees the answer`, async () => {
     const net = fakeFetch(world({ google: inTurn(fails, works) }));
@@ -232,6 +236,8 @@ for (const [name, fails] of [
   ["the question is refused", () => ({ status: 400, body: "bad request" })],
   ["the picture is blocked", () => ({ body: 'data: {"promptFeedback":{"blockReason":"SAFETY"}}\r\n\r\n' })],
   ["part of the answer was already shown", () => ({ body: chunk("Hel") + googleError(503) })],
+  ["part of the answer was shown after its working", () => ({ body: chunk("<work>3 x 24</work>\n7") + googleError(503) })],
+  ["its working reaches the length limit", () => ({ body: chunk("<work>3 x ", "\r\n", "MAX_TOKENS") })],
 ] as [string, Google][]) {
   test(`Google is not asked again when ${name}`, async () => {
     const net = fakeFetch(world({ google: inTurn(fails, works) }));
@@ -240,6 +246,14 @@ for (const [name, fails] of [
     expect(askedTimes(net.calls)).toBe(1);
   });
 }
+
+test("the working is passed on with the start of the answer, and the rest as it comes", async () => {
+  const google = () => ({ body: chunk("<work>3 x ") + chunk("24</work>\n") + chunk("7") + chunk("2", "\r\n", "STOP") });
+  const net = fakeFetch(world({ google }));
+  const body = frames(await (await ask()).text().finally(net.restore));
+  expect(body.filter((f) => f.t).map((f) => f.t)).toEqual(["<work>3 x 24</work>\n7", "2"]);
+  expect(body.at(-1)).toMatchObject({ done: true, cut: false });
+});
 
 test("the cost of a failed try is counted too", async () => {
   const net = fakeFetch(world({ google: inTurn(() => ({ body: chunk("", "\r\n", "STOP") }), works) }));
