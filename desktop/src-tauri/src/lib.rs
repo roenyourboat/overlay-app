@@ -1,5 +1,6 @@
 mod answer;
 mod panel;
+mod region;
 mod session;
 
 use tauri::{
@@ -16,6 +17,12 @@ fn show_window(app: &AppHandle) {
     }
 }
 
+/// What the region of the monitor that questions are about is saved under.
+fn main_monitor(app: &AppHandle) -> String {
+    let monitor = app.primary_monitor().ok().flatten();
+    monitor.map(|monitor| region::key(&monitor)).unwrap_or_default()
+}
+
 fn add_tray(app: &AppHandle) -> tauri::Result<()> {
     let ask = MenuItem::with_id(app, "ask", "Ask about my screen", true, None::<&str>)?;
     let hide = MenuItem::with_id(app, "hide", "Hide answer", true, None::<&str>)?;
@@ -27,7 +34,7 @@ fn add_tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             // The overlay's panel takes it from here: see Panel.tsx.
-            "ask" => drop(app.emit_to("overlay", "ask", ())),
+            "ask" => drop(app.emit_to("overlay", "ask", main_monitor(app))),
             "hide" => {
                 if let Some(window) = app.get_webview_window("overlay") {
                     panel::hide(&window);

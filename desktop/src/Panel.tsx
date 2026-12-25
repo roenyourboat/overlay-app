@@ -3,6 +3,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import Answer, { toBlocks } from "./Answer";
 import { type Look, OPACITY, SIZE, USUAL_SIZE, saveLook, savedLook } from "./look";
+import { savedRegion } from "./regions";
 import "./Panel.css";
 
 const RAIL_AND_GLOW = 80; // the rolled-up window's height in src-tauri/src/panel.rs
@@ -24,6 +25,7 @@ export default function Panel() {
   const [back, setBack] = useState(0); // how many answers before the newest one is showing
   const [look, setLook] = useState(savedLook);
   const [settings, setSettings] = useState(false);
+  const [partly, setPartly] = useState(false); // about a chosen part of the screen
   const cloth = useRef<HTMLDivElement>(null);
   const fitted = useRef(0);
   const hiding = useRef<number | undefined>(undefined);
@@ -35,8 +37,10 @@ export default function Panel() {
     let latest = 0; // so an earlier answer can't write into a newer one
     let whole = ""; // the last answer, once it has all come
 
-    function ask() {
+    function ask(monitor: string) {
       const mine = ++latest;
+      const region = savedRegion(monitor);
+      setPartly(!!region);
       window.clearTimeout(hiding.current);
       if (whole) {
         const kept = whole;
@@ -58,7 +62,7 @@ export default function Panel() {
         coming += text;
         setAnswer(coming);
       };
-      invoke("ask_image", { onText })
+      invoke("ask_image", { onText, region })
         .then(() => {
           if (mine === latest) whole = coming;
         })
@@ -70,7 +74,7 @@ export default function Panel() {
         });
     }
 
-    const listening = listen("ask", ask);
+    const listening = listen<string>("ask", (event) => ask(event.payload));
     return () => {
       latest = -1;
       listening.then((stop) => stop());
@@ -190,7 +194,7 @@ export default function Panel() {
       </div>
       <div className="rail" data-tauri-drag-region="deep">
         {reading ? (
-          <span role="status">Reading your screen</span>
+          <span role="status">Reading your {partly ? "chosen area" : "screen"}</span>
         ) : (
           <>
             {earlier.length > 0 && (

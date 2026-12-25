@@ -5,7 +5,7 @@ import { expect, type Page, test } from "@playwright/test";
 // itself with say(), then ends it with finish() or fail().
 function fakeRust(byHand: boolean) {
   const callbacks: ((message: unknown) => void)[] = [];
-  const seen = { copied: "", hides: 0, heights: [] as number[], pointerOver: false };
+  const seen = { copied: "", hides: 0, heights: [] as number[], pointerOver: false, region: null as unknown };
   Object.defineProperty(navigator, "clipboard", {
     value: { writeText: async (text: string) => void (seen.copied = text) },
   });
@@ -15,16 +15,17 @@ function fakeRust(byHand: boolean) {
     __TAURI_INTERNALS__: {
       transformCallback: (callback: (message: unknown) => void) => callbacks.push(callback) - 1,
       unregisterCallback() {},
-      async invoke(command: string, args: { event: string; handler: number; height: number; onText: { id: number } }) {
+      async invoke(command: string, args: { event: string; handler: number; height: number; region: unknown; onText: { id: number } }) {
         if (command === "status") return { state: "needsKey", message: null };
         if (command === "hide_panel") seen.hides++;
         if (command === "fit_panel") seen.heights.push(args.height);
         if (command === "pointer_over_panel") return seen.pointerOver;
         if (command === "plugin:event|listen") {
           // Lets a test do what the tray item does.
-          Object.assign(window, { [args.event]: () => callbacks[args.handler]({ event: args.event }) });
+          Object.assign(window, { [args.event]: (payload: unknown) => callbacks[args.handler]({ event: args.event, payload }) });
         }
         if (command === "ask_image") {
+          seen.region = args.region;
           let index = 0;
           const say = (message: string) => callbacks[args.onText.id]({ index: index++, message });
           if (byHand) return new Promise((finish, fail) => Object.assign(window, { say, finish, fail }));
@@ -445,5 +446,34 @@ for (const saved of ["not json", "null", '{"size":900,"opacity":0}', '{"size":"b
     await answerWith(page, "42");
     expect(await textSize(page)).toBe(28);
     expect(await colours(page)).toEqual(["rgba(0, 0, 0, 0.92)", "rgb(255, 255, 255)"]);
+  });
+}
+
+const HALF = { x: 0, y: 0, width: 0.5, height: 1 };
+
+// Asks with this in localStorage, on the monitor called "Desk".
+async function askWithSaved(page: Page, saved: string) {
+  await page.addInitScript((saved) => localStorage.setItem("regions", saved), saved);
+  await askByHand(page);
+  await page.evaluate("ask('Desk')");
+}
+
+test("a question is about the region saved for its monitor, and the panel says so", async ({ page }) => {
+  await askWithSaved(page, JSON.stringify({ Desk: HALF, Laptop: { ...HALF, x: 0.5 } }));
+  await expect(page.getByText("Reading your chosen area")).toBeVisible();
+  expect(await page.evaluate("seen.region")).toEqual(HALF);
+});
+
+for (const [name, saved] of [
+  ["another monitor's region", JSON.stringify({ Laptop: HALF })],
+  ["what can't be read", "not json"],
+  ["nothing at all", "null"],
+  ["a region without a size", JSON.stringify({ Desk: { x: 0, y: 0 } })],
+  ["a region with words in it", JSON.stringify({ Desk: { ...HALF, x: "left" } })],
+]) {
+  test(`with ${name} saved, a question is about the whole screen`, async ({ page }) => {
+    await askWithSaved(page, saved);
+    await expect(page.getByText("Reading your screen")).toBeVisible();
+    expect(await page.evaluate("seen.region")).toBeNull();
   });
 }

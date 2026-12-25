@@ -13,6 +13,7 @@ use xcap::Monitor;
 
 use crate::{
     panel,
+    region::{self, Region},
     session::{OFFLINE, Session},
 };
 
@@ -93,7 +94,11 @@ impl Reply {
     }
 }
 
-fn encode(picture: RgbaImage) -> Result<String, String> {
+fn encode(picture: RgbaImage, region: Option<Region>) -> Result<String, String> {
+    let picture = match region {
+        Some(region) => region::crop(picture, region),
+        None => picture,
+    };
     let mut picture = DynamicImage::ImageRgba8(picture);
     if picture.width().max(picture.height()) > LONGEST_SIDE {
         picture = picture.resize(LONGEST_SIDE, LONGEST_SIDE, FilterType::Triangle);
@@ -125,7 +130,7 @@ fn may_see_screen() -> bool {
 }
 
 /// Refuses without permission, because macOS may still give a picture, with the windows missing.
-fn capture(allowed: bool) -> Result<String, String> {
+fn capture(allowed: bool, region: Option<Region>) -> Result<String, String> {
     if !allowed {
         return Err(NO_PERMISSION.into());
     }
@@ -138,7 +143,8 @@ fn capture(allowed: bool) -> Result<String, String> {
     if monitors.is_empty() {
         return Err(NO_PICTURE.into());
     }
-    encode(monitors.swap_remove(main).capture_image().map_err(failed)?)
+    let picture = monitors.swap_remove(main).capture_image();
+    encode(picture.map_err(failed)?, region)
 }
 
 /// Sends the picture, with a new access token if the first one has run out.
@@ -175,6 +181,7 @@ pub async fn ask_image(
     window: WebviewWindow,
     session: State<'_, Session>,
     on_text: Channel<String>,
+    region: Option<Region>,
 ) -> Result<(), String> {
     let was_visible = window.is_visible().unwrap_or(false);
     panel::hide(&window);
@@ -182,7 +189,7 @@ pub async fn ask_image(
         if was_visible {
             thread::sleep(Duration::from_millis(150));
         }
-        capture(may_see_screen())
+        capture(may_see_screen(), region)
     })
     .await;
     panel::hang(&window);
@@ -286,7 +293,7 @@ mod tests {
 
     #[test]
     fn without_permission_there_is_a_reason_and_no_picture() {
-        assert_eq!(capture(false), Err(NO_PERMISSION.into()));
+        assert_eq!(capture(false, None), Err(NO_PERMISSION.into()));
     }
 
     #[test]
@@ -297,7 +304,7 @@ mod tests {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             image::Rgba(seed.to_be_bytes())
         });
-        let sent = encode(screen).unwrap();
+        let sent = encode(screen, None).unwrap();
         assert!(sent.len() <= 2_600_000, "{} characters", sent.len());
         let jpeg = STANDARD.decode(sent).unwrap();
         let picture = image::load_from_memory(&jpeg).unwrap();
@@ -329,8 +336,22 @@ mod tests {
                 }
             }
         }
-        let jpeg = STANDARD.decode(encode(screen).unwrap()).unwrap();
+        let jpeg = STANDARD.decode(encode(screen, None).unwrap()).unwrap();
         assert!(jpeg.len() < 180_000, "{} bytes", jpeg.len());
+    }
+
+    #[test]
+    fn a_region_is_cut_out_before_the_picture_is_shrunk() {
+        // Otherwise a small region would lose the detail that makes its text readable.
+        let region = Region {
+            x: 0.5,
+            y: 0.5,
+            width: 0.25,
+            height: 0.25,
+        };
+        let sent = encode(RgbaImage::new(3456, 2234), Some(region)).unwrap();
+        let picture = image::load_from_memory(&STANDARD.decode(sent).unwrap()).unwrap();
+        assert_eq!(picture.width(), 864);
     }
 
     /// Test builds of the app are used for real questions, so they have to be quick as well.
@@ -338,7 +359,7 @@ mod tests {
     fn a_5k_screen_is_shrunk_in_under_a_second_in_a_test_build() {
         let screen = RgbaImage::new(5120, 2880);
         let started = Instant::now();
-        encode(screen).unwrap();
+        encode(screen, None).unwrap();
         let took = started.elapsed();
         assert!(took < Duration::from_secs(1), "took {took:?}");
     }
