@@ -3,7 +3,7 @@ mod panel;
 mod session;
 
 use tauri::{
-    AppHandle, Manager, RunEvent, WindowEvent,
+    AppHandle, Emitter, Manager, RunEvent, WindowEvent,
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
@@ -17,13 +17,22 @@ fn show_window(app: &AppHandle) {
 }
 
 fn add_tray(app: &AppHandle) -> tauri::Result<()> {
+    let ask = MenuItem::with_id(app, "ask", "Ask about my screen", true, None::<&str>)?;
+    let hide = MenuItem::with_id(app, "hide", "Hide answer", true, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", "Open", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let mut tray = TrayIconBuilder::new()
         .tooltip("Overlay")
-        .menu(&Menu::with_items(app, &[&open, &quit])?)
+        .menu(&Menu::with_items(app, &[&ask, &hide, &open, &quit])?)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
+            // The overlay's panel takes it from here: see Panel.tsx.
+            "ask" => drop(app.emit_to("overlay", "ask", ())),
+            "hide" => {
+                if let Some(window) = app.get_webview_window("overlay") {
+                    panel::hide(&window);
+                }
+            }
             "open" => show_window(app),
             "quit" => app.exit(0),
             _ => {}

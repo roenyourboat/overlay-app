@@ -1,0 +1,113 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import "./Panel.css";
+
+const RAIL_AND_GLOW = 80; // the rolled-up window's height in src-tauri/src/panel.rs
+const ROLL_UP_MS = 250; // just longer than the blind takes to roll up in Panel.css
+
+// Asks about the screen each time "ask" is sent from the tray in src-tauri/src/lib.rs.
+// A blind hangs from the menu bar. It drops when the answer starts, and grows with it.
+export default function Panel() {
+  const [answer, setAnswer] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  const [done, setDone] = useState(false);
+  const [down, setDown] = useState(false);
+  const cloth = useRef<HTMLDivElement>(null);
+  const fitted = useRef(0);
+  const hiding = useRef<number | undefined>(undefined);
+  const reading = !done && !answer;
+
+  useEffect(() => {
+    let latest = 0; // so an earlier answer can't write into a newer one
+
+    function ask() {
+      const mine = ++latest;
+      window.clearTimeout(hiding.current);
+      setAnswer("");
+      setProblem(null);
+      setDone(false);
+      setDown(false);
+      const onText = new Channel<string>();
+      onText.onmessage = (text) => {
+        if (mine === latest) setAnswer((sofar) => sofar + text);
+      };
+      invoke("ask_image", { onText })
+        .catch((err) => {
+          if (mine === latest) setProblem(String(err));
+        })
+        .finally(() => {
+          if (mine === latest) setDone(true);
+        });
+    }
+
+    const listening = listen("ask", ask);
+    return () => {
+      latest = -1;
+      listening.then((stop) => stop());
+    };
+  }, []);
+
+  function fit() {
+    fitted.current = cloth.current?.offsetHeight ?? 0;
+    return invoke("fit_panel", { height: fitted.current + RAIL_AND_GLOW }).catch(console.error);
+  }
+
+  // Makes room for the start of the answer, then drops the blind into it. Only once for each
+  // question, so the rest of the answer can't bring back a blind that was rolled up.
+  useLayoutEffect(() => {
+    if (reading) return;
+    let current = true;
+    fit().then(() => {
+      if (current) setDown(true);
+    });
+    return () => {
+      current = false;
+    };
+  }, [reading]);
+
+  // Makes more room as the answer grows.
+  useLayoutEffect(() => {
+    if (cloth.current && cloth.current.offsetHeight !== fitted.current) fit();
+  }, [answer, problem, done]);
+
+  function rollUp() {
+    setDown(false);
+    window.clearTimeout(hiding.current);
+    hiding.current = window.setTimeout(() => invoke("hide_panel"), ROLL_UP_MS);
+  }
+
+  useEffect(() => {
+    if (!down) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") rollUp();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [down]);
+
+  return (
+    <div id="overlay-panel" data-reading={reading} data-down={down} data-problem={!!problem}>
+      <div className="cloth" inert={!down}>
+        {!reading && (
+          <div className="answer" ref={cloth} style={{ maxHeight: window.screen.availHeight * 0.7 }}>
+            {problem && <p role="alert">{problem}</p>}
+            {answer && <p style={{ whiteSpace: "pre-wrap" }}>{answer}</p>}
+            {!answer && !problem && <p>The answer came back empty. Ask again from the menu bar.</p>}
+          </div>
+        )}
+      </div>
+      <div className="rail" data-tauri-drag-region="deep">
+        {reading ? (
+          <span role="status">Reading your screen</span>
+        ) : (
+          <>
+            <span />
+            <span className="grip" />
+            <button onClick={rollUp}>Roll up</button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
