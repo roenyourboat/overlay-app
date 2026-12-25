@@ -2,10 +2,14 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import Panel from "./Panel";
+import RegionPicker from "./RegionPicker";
 
 function Router() {
   if (window.location.hash === "#/overlay") {
     return <Panel />;
+  }
+  if (window.location.hash === "#/region") {
+    return <RegionPicker />;
   }
   return <App />;
 }

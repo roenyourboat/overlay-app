@@ -25,16 +25,18 @@ fn main_monitor(app: &AppHandle) -> String {
 
 fn add_tray(app: &AppHandle) -> tauri::Result<()> {
     let ask = MenuItem::with_id(app, "ask", "Ask about my screen", true, None::<&str>)?;
+    let choose = MenuItem::with_id(app, "choose", "Choose an area\u{2026}", true, None::<&str>)?;
     let hide = MenuItem::with_id(app, "hide", "Hide answer", true, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", "Open", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let mut tray = TrayIconBuilder::new()
         .tooltip("Overlay")
-        .menu(&Menu::with_items(app, &[&ask, &hide, &open, &quit])?)
+        .menu(&Menu::with_items(app, &[&ask, &choose, &hide, &open, &quit])?)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             // The overlay's panel takes it from here: see Panel.tsx.
             "ask" => drop(app.emit_to("overlay", "ask", main_monitor(app))),
+            "choose" => region::choose(app),
             "hide" => {
                 if let Some(window) = app.get_webview_window("overlay") {
                     panel::hide(&window);
