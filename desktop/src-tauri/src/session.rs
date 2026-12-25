@@ -9,11 +9,12 @@ use sha2::{Digest, Sha256};
 use tauri::{State, async_runtime::Mutex};
 
 const API: &str = "https://overlay-app.cuagain1000.workers.dev/api/device";
-const OFFLINE: &str = "Couldn't reach the server. Check your internet connection and try again.";
+pub const OFFLINE: &str = "Couldn't reach the server. Check your internet connection and try again.";
 
 /// Held during every call: a refresh token works once, so two calls must not share one.
+/// Holds the access token that questions are sent with, once there is one.
 #[derive(Default)]
-pub struct Session(Mutex<()>);
+pub struct Session(Mutex<Option<String>>);
 
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
@@ -26,6 +27,7 @@ pub enum Status {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Activated {
+    access_token: String,
     refresh_token: String,
     used: u32,
     seats: u32,
@@ -81,12 +83,13 @@ fn store() -> keyring::Result<keyring::Entry> {
     keyring::Entry::new("com.roenyourboat.overlayapp", "refresh-token")
 }
 
-fn save(reply: Value) -> Result<Status, Failure> {
+fn save(reply: Value, access: &mut Option<String>) -> Result<Status, Failure> {
     let new: Activated =
         serde_json::from_value(reply).map_err(|_| Failure::Other(OFFLINE.into()))?;
     store()
         .and_then(|s| s.set_password(&new.refresh_token))
         .map_err(locked)?;
+    *access = Some(new.access_token);
     Ok(Status::Ready {
         used: new.used,
         seats: new.seats,
@@ -112,6 +115,33 @@ fn locked(e: keyring::Error) -> Failure {
     Failure::Other(format!("Couldn't use this computer's password store: {e}"))
 }
 
+/// Swaps the saved refresh token for new tokens.
+async fn refresh(access: &mut Option<String>) -> Result<Status, Failure> {
+    *access = None;
+    let Some(token) = saved()? else {
+        return Ok(Status::NeedsKey { message: None });
+    };
+    match post("refresh", json!({ "refreshToken": token })).await {
+        Err(Failure::NotActivated) => forget(),
+        reply => save(reply?, access),
+    }
+}
+
+impl Session {
+    /// The token to send a question with. Pass the one that was `refused` to get a new one.
+    pub async fn access_token(&self, refused: Option<&str>) -> Result<String, String> {
+        let mut access = self.0.lock().await;
+        if access.is_none() || access.as_deref() == refused {
+            if let Status::Problem { message } = or_problem(refresh(&mut access).await) {
+                return Err(message);
+            }
+        }
+        access
+            .clone()
+            .ok_or_else(|| "Activate this computer first.".into())
+    }
+}
+
 fn or_problem(result: Result<Status, Failure>) -> Status {
     result.unwrap_or_else(|failure| match failure {
         Failure::NotActivated => Status::NeedsKey { message: None },
@@ -122,22 +152,13 @@ fn or_problem(result: Result<Status, Failure>) -> Status {
 /// Picks up the saved session when the window opens.
 #[tauri::command]
 pub async fn status(session: State<'_, Session>) -> Result<Status, ()> {
-    let _turn = session.0.lock().await;
-    let result = async {
-        let Some(token) = saved()? else {
-            return Ok(Status::NeedsKey { message: None });
-        };
-        match post("refresh", json!({ "refreshToken": token })).await {
-            Err(Failure::NotActivated) => forget(),
-            reply => save(reply?),
-        }
-    };
-    Ok(or_problem(result.await))
+    let mut access = session.0.lock().await;
+    Ok(or_problem(refresh(&mut access).await))
 }
 
 #[tauri::command]
 pub async fn activate(key: String, session: State<'_, Session>) -> Result<Status, ()> {
-    let _turn = session.0.lock().await;
+    let mut access = session.0.lock().await;
     let result = async {
         let id = machine_uid::get()
             .map_err(|e| Failure::Other(format!("Couldn't identify this computer: {e}")))?;
@@ -147,7 +168,7 @@ pub async fn activate(key: String, session: State<'_, Session>) -> Result<Status
             "platform": std::env::consts::OS,
             "appVersion": env!("CARGO_PKG_VERSION"),
         });
-        save(post("activate", computer).await?)
+        save(post("activate", computer).await?, &mut access)
     };
     // Stay on the key screen, so a typo can be fixed.
     Ok(match or_problem(result.await) {
@@ -161,7 +182,7 @@ pub async fn activate(key: String, session: State<'_, Session>) -> Result<Status
 /// Frees this computer's place on the licence.
 #[tauri::command]
 pub async fn deactivate(session: State<'_, Session>) -> Result<Status, ()> {
-    let _turn = session.0.lock().await;
+    let mut access = session.0.lock().await;
     let result = async {
         if let Some(token) = saved()? {
             match post("deactivate", json!({ "refreshToken": token })).await {
@@ -169,6 +190,7 @@ pub async fn deactivate(session: State<'_, Session>) -> Result<Status, ()> {
                 Err(failure) => return Err(failure),
             }
         }
+        *access = None;
         forget()
     };
     Ok(or_problem(result.await))

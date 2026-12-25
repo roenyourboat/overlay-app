@@ -1,3 +1,5 @@
+mod answer;
+mod panel;
 mod session;
 
 use tauri::{
@@ -59,7 +61,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             session::status,
             session::activate,
-            session::deactivate
+            session::deactivate,
+            answer::ask_image,
+            panel::fit_panel,
+            panel::hide_panel,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
