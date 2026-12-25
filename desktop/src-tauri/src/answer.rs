@@ -20,7 +20,7 @@ use crate::{
 const API: &str = "https://overlay-app.cuagain1000.workers.dev/api/answer";
 const CUT: &str = "The answer was cut short. Please try again.";
 const NO_PICTURE: &str = "Couldn't take a picture of the screen.";
-const NO_PERMISSION: &str = "This app isn't allowed to see your screen. In System Settings > Privacy & Security, turn on \"desktop\" for screen recording, or add it with +. Then quit this app from the menu bar and open it again.";
+const NO_PERMISSION: &str = "This app isn't allowed to see your screen. In System Settings > Privacy & Security, turn on \"Overlay\" for screen recording. If it's already on, remove it with − and add it again with +. Then quit this app from the menu bar and open it again.";
 /// Enough to read text on, and well under the size the service accepts.
 const LONGEST_SIDE: u32 = 1280;
 /// Sent with the picture. The service's "solve" mode also has the question worked out first; left
@@ -294,6 +294,13 @@ mod tests {
     #[test]
     fn without_permission_there_is_a_reason_and_no_picture() {
         assert_eq!(capture(false, None), Err(NO_PERMISSION.into()));
+    }
+
+    #[test]
+    fn the_app_is_called_what_system_settings_calls_it() {
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let name = config["productName"].as_str().unwrap();
+        assert!(NO_PERMISSION.contains(&format!("\"{name}\"")), "{NO_PERMISSION}");
     }
 
     #[test]
