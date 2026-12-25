@@ -37,6 +37,11 @@ const failure = (code = 500) => new (code < 500 ? Final : Error)(`google ${code}
 
 // Google asks for a short wait before trying again.
 const RETRY_AFTER_MS = 500;
+// Google usually starts in about 1.2 seconds. When it takes longer than this, a second request
+// is likely to overtake the first.
+const SLOW_AFTER_MS = 2500;
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 // Whether a reply has got past its working, which the app leaves out. Matches answer_in in
 // desktop/src-tauri/src/answer.rs.
@@ -45,47 +50,89 @@ function hasAnswer(reply: string): boolean {
   return text.startsWith("<work>") ? /<\/work>\s*\S/.test(text) : !"<work>".startsWith(text);
 }
 
+// Asks Google once and reads as far as the start of the answer, holding any working back.
+function ask(q: Question, signal: AbortSignal) {
+  const stop = new AbortController();
+  const pieces = askGoogle(q, AbortSignal.any([signal, stop.signal]));
+  const tokens = { inputTokens: 0, outputTokens: 0 };
+  let hear = () => {};
+  // Settles once Google has sent any text or failed.
+  const heard = new Promise<void>((resolve) => (hear = resolve));
+
+  const read = async () => {
+    let held = "";
+    while (true) {
+      const piece: Piece = (await pieces.next()).value;
+      if ("inputTokens" in piece) {
+        Object.assign(tokens, piece);
+      } else if ("text" in piece) {
+        hear();
+        held += piece.text;
+        if (hasAnswer(held)) return held;
+      } else {
+        // No answer for no given reason may not happen again. A blocked picture will.
+        throw new (["STOP", "unknown"].includes(piece.finish) ? Error : Final)(`no answer: ${piece.finish}`);
+      }
+    }
+  };
+  return { text: read().finally(hear), heard, pieces, tokens, stop: () => stop.abort() };
+}
+
 // Yields the answer piece by piece, with running token totals in between, then why Google
 // stopped: "STOP" for a whole answer, anything else (like "MAX_TOKENS") for part of one.
-// Any working is held back and sent with the start of the answer. So if Google fails before
-// then, the customer has seen nothing, and it is asked once more, unless that can't help.
+// Asks Google a second time if it fails before the answer starts, unless that can't help, or
+// if it is slow to say anything. Whichever answer starts first is used and the other stopped,
+// so the customer only ever sees one.
 // Throws if there is still no answer, and stops Google when `signal` aborts.
 export async function* streamAnswer(q: Question, signal: AbortSignal): AsyncGenerator<Piece> {
-  let total = { inputTokens: 0, outputTokens: 0 };
-  for (let retried = false; ; retried = true) {
-    const before = total;
-    let held = "";
-    let answered = false;
-    try {
-      for await (const piece of askGoogle(q, signal)) {
-        if ("inputTokens" in piece) {
-          total = {
-            inputTokens: before.inputTokens + piece.inputTokens,
-            outputTokens: before.outputTokens + piece.outputTokens,
-          };
-          yield total;
-        } else if (answered) {
-          yield piece;
-        } else if ("text" in piece) {
-          held += piece.text;
-          answered = hasAnswer(held);
-          if (answered) yield { text: held };
-        } else {
-          // No answer for no given reason may not happen again. A blocked picture will.
-          throw new (["STOP", "unknown"].includes(piece.finish) ? Error : Final)(`no answer: ${piece.finish}`);
-        }
+  const first = ask(q, signal);
+  const requests = [first];
+  const total = () => ({
+    inputTokens: requests.reduce((sum, r) => sum + r.tokens.inputTokens, 0),
+    outputTokens: requests.reduce((sum, r) => sum + r.tokens.outputTokens, 0),
+  });
+  const again = async () => {
+    const slow = await Promise.race([first.heard.then(() => false), sleep(SLOW_AFTER_MS).then(() => true)]);
+    if (slow) {
+      console.error("asking google again after: no reply yet");
+    } else {
+      try {
+        await first.text;
+        return first;
+      } catch (err) {
+        if (signal.aborted || err instanceof Final) throw err;
+        console.error("asking google again after:", (err as Error).message);
       }
-      return;
-    } catch (err) {
-      if (retried || answered || signal.aborted || err instanceof Final) throw err;
-      console.error("asking google again after:", (err as Error).message);
+      await sleep(RETRY_AFTER_MS);
     }
-    await new Promise((resolve) => setTimeout(resolve, RETRY_AFTER_MS));
     signal.throwIfAborted();
+    const second = ask(q, signal);
+    requests.push(second);
+    await second.text;
+    return second;
+  };
+
+  let winner;
+  try {
+    winner = await Promise.any([first.text.then(() => first), again()]);
+  } catch (err) {
+    yield total();
+    throw (err as AggregateError).errors.at(-1);
+  }
+  for (const request of requests) if (request !== winner) request.stop();
+  yield total();
+  yield { text: await winner.text };
+  for await (const piece of winner.pieces) {
+    if ("inputTokens" in piece) {
+      Object.assign(winner.tokens, piece);
+      yield total();
+    } else {
+      yield piece;
+    }
   }
 }
 
-// One try at streamAnswer.
+// One request to Google, passed on as it comes.
 async function* askGoogle(q: Question, signal: AbortSignal): AsyncGenerator<Piece> {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Final("GEMINI_API_KEY missing");

@@ -272,6 +272,95 @@ test("Google is not asked again once the app is closed", async () => {
   expect(askedTimes(net.calls)).toBe(1);
 });
 
+// Runs with every wait 20 times shorter, so a slow Google doesn't make for slow tests.
+async function hurried<T>(run: () => Promise<T>): Promise<T> {
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = ((f: () => void, ms = 0) => real(f, ms / 20)) as typeof setTimeout;
+  return run().finally(() => void (globalThis.setTimeout = real));
+}
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+// A reply whose parts arrive the given number of milliseconds after Google is asked.
+const timed = (...parts: [number, string][]): Google => () => ({
+  body: new ReadableStream({
+    async start(c) {
+      let now = 0;
+      for (const [at, text] of parts) {
+        await wait(at - now);
+        now = at;
+        c.enqueue(new TextEncoder().encode(text));
+      }
+      c.close();
+    },
+  }),
+});
+const says = (text: string) => chunk(text, "\r\n", "STOP");
+const stopped = (calls: Call[]) => calls.filter((c) => c.url.includes("googleapis.com")).map((c) => c.signal!.aborted);
+
+for (const [name, replies, answer, dropped] of [
+  ["the second reply is used when it is quicker", [timed([7000, says("first")]), timed([1000, says("second")])], "second", [true, false]],
+  ["the first reply is still used when it is quicker", [timed([3000, says("first")]), timed([4000, says("second")])], "first", [false, true]],
+  ["the first reply is still used when the second fails", [timed([4000, says("first")]), () => ({ status: 429, body: "quota" })], "first", [false, true]],
+  ["the second reply is used when the first then fails", [timed([3000, googleError(503)]), timed([2000, says("second")])], "second", [true, false]],
+] as [string, Google[], string, boolean[]][]) {
+  test(`when Google says nothing for 2.5 seconds it is asked again, and ${name}`, async () => {
+    const net = fakeFetch(world({ google: inTurn(...replies) }));
+    const body = frames(await hurried(async () => (await ask()).text()).finally(net.restore));
+    expect(body.map((f) => f.t ?? "").join("")).toBe(answer);
+    expect(body.some((f) => f.e)).toBe(false);
+    expect(stopped(net.calls)).toEqual(dropped);
+    expect(net.calls.filter((c) => c.url.includes("/rpc/consume_quota"))).toHaveLength(1);
+    expect(saved(net.calls)).toEqual([expect.objectContaining({ status: "ok", error: null })]);
+  });
+}
+
+for (const [name, reply] of [
+  ["answers within 2.5 seconds", timed([2000, says("Hello")])],
+  ["is already working it out by then", timed([2000, chunk("<work>1")], [4000, says("</work>\nHello")])],
+] as [string, Google][]) {
+  test(`Google is only asked once when it ${name}`, async () => {
+    const net = fakeFetch(world({ google: reply }));
+    const body = frames(await hurried(async () => (await ask()).text()).finally(net.restore));
+    expect(body.map((f) => f.t ?? "").join("")).toContain("Hello");
+    expect(askedTimes(net.calls)).toBe(1);
+  });
+}
+
+test("Google is never asked a third time, however slow it is", async () => {
+  const net = fakeFetch(world({ google: timed([3000, googleError(503)]) }));
+  const body = frames(await hurried(async () => (await ask()).text()).finally(net.restore));
+  expect(body.filter((f) => f.e)).toHaveLength(1);
+  expect(askedTimes(net.calls)).toBe(2);
+  expect(saved(net.calls)).toEqual([expect.objectContaining({ status: "error", error: "google 503" })]);
+});
+
+test("when both requests fail, the last reason is the one saved", async () => {
+  const google = inTurn(() => ({ status: 503, body: "overloaded" }), () => ({ status: 429, body: "quota" }));
+  const net = fakeFetch(world({ google }));
+  await hurried(async () => (await ask()).text()).finally(net.restore);
+  expect(saved(net.calls)[0]).toMatchObject({ status: "error", error: "google 429" });
+});
+
+test("the cost of both requests is counted", async () => {
+  const google = inTurn(timed([3000, chunk("<work>1")], [9000, says("</work>\nfirst")]), timed([1000, says("second")]));
+  const net = fakeFetch(world({ google }));
+  const body = frames(await hurried(async () => (await ask()).text()).finally(net.restore));
+  expect(body[0]).toEqual({ t: "second" });
+  expect(saved(net.calls)[0]).toMatchObject({ input_tokens: 2000, output_tokens: 1000 });
+});
+
+test("a slow Google is not asked again once the app is closed", async () => {
+  const net = fakeFetch(world({ google: timed([4000, says("first")]) }));
+  const app = new AbortController();
+  await hurried(async () => {
+    await ask(undefined, undefined, app.signal);
+    await wait(1000);
+    app.abort();
+    await wait(6000);
+  }).finally(net.restore);
+  expect(askedTimes(net.calls)).toBe(1);
+  expect(saved(net.calls)).toEqual([expect.objectContaining({ status: "stopped" })]);
+});
+
 // The stream is cancelled in Node; on Cloudflare only the request's signal reports it.
 for (const how of ["stream", "signal"]) {
   test(`closing the app mid-answer stops Google and saves the cost so far (${how})`, async () => {

@@ -1,4 +1,4 @@
-export type Call = { method: string; url: string; body: string };
+export type Call = { method: string; url: string; body: string; signal?: AbortSignal | null };
 type Reply = { status?: number; json?: unknown; body?: BodyInit };
 
 // The Stripe client keeps whichever fetch existed when it was created, so one wrapper
@@ -15,6 +15,7 @@ export function fakeFetch(reply: (call: Call) => Reply | undefined) {
       method: init?.method ?? "GET",
       url: decodeURIComponent(String(input instanceof Request ? input.url : input)),
       body: String(init?.body ?? ""),
+      signal: init?.signal,
     };
     calls.push(call);
     const { status = 200, json, body } = reply(call) ?? {};
