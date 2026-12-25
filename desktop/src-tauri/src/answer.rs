@@ -102,7 +102,7 @@ fn encode(picture: RgbaImage) -> Result<String, String> {
     // JPEG has no transparency.
     picture
         .to_rgb8()
-        .write_with_encoder(JpegEncoder::new_with_quality(&mut jpeg, 85))
+        .write_with_encoder(JpegEncoder::new_with_quality(&mut jpeg, 80))
         .map_err(|e| format!("{NO_PICTURE} {e}"))?;
     Ok(STANDARD.encode(jpeg))
 }
@@ -302,6 +302,35 @@ mod tests {
         let jpeg = STANDARD.decode(sent).unwrap();
         let picture = image::load_from_memory(&jpeg).unwrap();
         assert_eq!((picture.width(), picture.height()), (1280, 827));
+    }
+
+    #[test]
+    fn a_screen_two_fifths_full_of_text_is_sent_in_under_180_kb() {
+        // Lines of made-up letters, each a few strokes in its own 16 x 28 pixel space.
+        let mut seed = 1u32;
+        let mut random = |below: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) % below
+        };
+        let mut screen = RgbaImage::from_pixel(2940, 1912, image::Rgba([255; 4]));
+        for top in (100..1800).step_by(52) {
+            for left in (200..1580).step_by(16) {
+                if random(6) == 0 {
+                    continue; // a space between words
+                }
+                for _ in 0..3 {
+                    let (x, y) = (left + random(10), top + random(20));
+                    let (w, h) = if random(2) == 0 { (3, 28) } else { (12, 3) };
+                    for (dx, dy) in (0..w).flat_map(|dx| (0..h).map(move |dy| (dx, dy))) {
+                        if y + dy < top + 28 {
+                            screen.put_pixel(x + dx, y + dy, image::Rgba([20, 20, 20, 255]));
+                        }
+                    }
+                }
+            }
+        }
+        let jpeg = STANDARD.decode(encode(screen).unwrap()).unwrap();
+        assert!(jpeg.len() < 180_000, "{} bytes", jpeg.len());
     }
 
     /// Test builds of the app are used for real questions, so they have to be quick as well.

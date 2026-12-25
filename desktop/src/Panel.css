@@ -11,8 +11,9 @@
 
 #overlay-panel {
   /* Black and plum whether the Mac is in light or dark mode. */
-  --cloth: rgba(0, 0, 0, 0.92);
-  --open: #3a0a35; /* light through an open slat */
+  /* --size and --solid come from Panel.tsx. The plum stays a little more solid than the black. */
+  --cloth: rgb(0 0 0 / var(--solid));
+  --open: rgb(58 10 53 / calc(var(--solid) + 0.08)); /* light through an open slat */
   --ink: #fff;
   --mark: #ff93dc;
   --light: #d42aa0;
@@ -47,6 +48,7 @@
   box-sizing: border-box;
   padding: 22px 28px 28px;
   overflow-y: auto;
+  font-size: calc(15px * var(--size));
   color-scheme: dark; /* for the scrollbar */
   overflow-wrap: anywhere;
   /* Text fades out at the bottom while there is more to scroll to. */
@@ -62,13 +64,13 @@
 }
 
 .answer .lead {
-  font-size: 19px;
+  font-size: calc(19px * var(--size));
   font-weight: 600;
   line-height: 1.35;
 }
 
 .answer .lead.short {
-  font-size: 28px;
+  font-size: calc(28px * var(--size));
   line-height: 1.25;
 }
 
@@ -86,9 +88,9 @@
   right: 100%;
   width: 28px;
   color: var(--mark);
-  font-size: 13px;
+  font-size: calc(13px * var(--size));
   font-weight: 600;
-  line-height: 23px;
+  line-height: calc(23px * var(--size));
   text-align: center;
 }
 
@@ -101,7 +103,7 @@
 }
 
 .answer pre {
-  font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace;
+  font: calc(13px * var(--size)) / 1.5 ui-monospace, Menlo, Consolas, monospace;
 }
 
 .answer code {
@@ -114,7 +116,7 @@
 }
 
 .answer .working math {
-  font-size: 19px;
+  font-size: calc(19px * var(--size));
 }
 
 /* Lines the working up with the text on the left. */
@@ -122,14 +124,40 @@
   width: fit-content;
 }
 
+.settings {
+  display: flex;
+  align-items: center;
+  height: 40px;
+  padding: 0 28px;
+  color-scheme: dark; /* for the slider */
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.settings span {
+  margin-right: 14px;
+}
+
+.settings label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+
+.settings input {
+  width: 110px;
+  padding: 0;
+  accent-color: var(--light);
+}
+
 .rail {
   position: relative;
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   height: 36px;
-  padding: 0 28px 3px;
+  padding: 0 18px 3px; /* with a button's own padding, in line with the answer */
   overflow: hidden;
   border-radius: 0 0 18px 18px;
   background: var(--open);
@@ -149,6 +177,7 @@
 }
 
 [data-reading="true"] .rail {
+  padding-left: 28px;
   --edge: color-mix(in srgb, var(--light) 30%, transparent);
   border-radius: 18px;
 }
@@ -176,18 +205,24 @@
 
 /* Shows that the rail can be dragged. */
 .rail .grip {
-  position: absolute;
-  left: calc(50% - 16px);
   width: 32px;
   height: 4px;
+  margin: 0 auto;
   border-radius: 2px;
   background: currentColor;
   opacity: 0.3;
 }
 
-.rail button {
+#overlay-panel .arrow {
+  font-size: 18px;
+}
+
+.rail .place {
+  font-variant-numeric: tabular-nums;
+}
+
+#overlay-panel button {
   height: 28px;
-  margin: 0 -10px;
   padding: 0 10px;
   border: 0;
   border-radius: 14px;
@@ -198,15 +233,15 @@
     background-color 0.14s ease;
 }
 
-.rail button:hover {
+#overlay-panel button:enabled:hover {
   background: rgba(255, 255, 255, 0.16);
 }
 
-.rail button:active {
+#overlay-panel button:enabled:active {
   transform: scale(0.97);
 }
 
-.rail :focus-visible {
+#overlay-panel :focus-visible {
   outline-color: currentColor;
   outline-offset: -2px;
 }
@@ -214,7 +249,7 @@
 @media (prefers-reduced-motion: reduce) {
   #overlay-panel,
   #overlay-panel[data-down="true"],
-  .rail button {
+  #overlay-panel button {
     transition: none;
   }
 

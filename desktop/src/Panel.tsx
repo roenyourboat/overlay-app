@@ -1,34 +1,52 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import Answer, { toBlocks } from "./Answer";
+import { type Look, OPACITY, SIZE, USUAL_SIZE, saveLook, savedLook } from "./look";
 import "./Panel.css";
 
 const RAIL_AND_GLOW = 80; // the rolled-up window's height in src-tauri/src/panel.rs
 const ROLL_UP_MS = 250; // just longer than the blind takes to roll up in Panel.css
 const COPIED_MS = 1500;
 const AUTO_HIDE_MS = 30_000;
+const EARLIER = 4; // answers kept besides the newest one, until the app quits
 
 // Asks about the screen each time "ask" is sent from the tray in src-tauri/src/lib.rs.
 // A blind hangs from the menu bar. It drops when the answer starts, and grows with it.
 export default function Panel() {
+  const [asked, setAsked] = useState(0); // how many questions so far
   const [answer, setAnswer] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const [done, setDone] = useState(false);
   const [down, setDown] = useState(false);
   const [copy, setCopy] = useState("Copy");
+  const [earlier, setEarlier] = useState<string[]>([]);
+  const [back, setBack] = useState(0); // how many answers before the newest one is showing
+  const [look, setLook] = useState(savedLook);
+  const [settings, setSettings] = useState(false);
   const cloth = useRef<HTMLDivElement>(null);
   const fitted = useRef(0);
   const hiding = useRef<number | undefined>(undefined);
-  const blocks = toBlocks(answer, !done);
-  const reading = !done && !blocks.length;
+  const newest = toBlocks(answer, !done);
+  const reading = !done && !newest.length;
+  const shown = back ? earlier[earlier.length - back] : answer;
 
   useEffect(() => {
     let latest = 0; // so an earlier answer can't write into a newer one
+    let whole = ""; // the last answer, once it has all come
 
     function ask() {
       const mine = ++latest;
       window.clearTimeout(hiding.current);
+      if (whole) {
+        const kept = whole;
+        setEarlier((sofar) => [...sofar, kept].slice(-EARLIER));
+      }
+      whole = "";
+      let coming = "";
+      setAsked(mine);
+      setBack(0);
+      setSettings(false);
       setAnswer("");
       setProblem(null);
       setDone(false);
@@ -36,9 +54,14 @@ export default function Panel() {
       setCopy("Copy");
       const onText = new Channel<string>();
       onText.onmessage = (text) => {
-        if (mine === latest) setAnswer((sofar) => sofar + text);
+        if (mine !== latest) return;
+        coming += text;
+        setAnswer(coming);
       };
       invoke("ask_image", { onText })
+        .then(() => {
+          if (mine === latest) whole = coming;
+        })
         .catch((err) => {
           if (mine === latest) setProblem(String(err));
         })
@@ -60,7 +83,8 @@ export default function Panel() {
   }
 
   // Makes room for the start of the answer, then drops the blind into it. Only once for each
-  // question, so the rest of the answer can't bring back a blind that was rolled up.
+  // question, so the rest of the answer can't bring back a blind that was rolled up. A reply can
+  // come before "Reading your screen" is drawn, so this goes by the question as well.
   useLayoutEffect(() => {
     if (reading) return;
     let current = true;
@@ -70,12 +94,12 @@ export default function Panel() {
     return () => {
       current = false;
     };
-  }, [reading]);
+  }, [reading, asked]);
 
-  // Makes more room as the answer grows.
+  // Makes more room as the answer grows, and fits another answer or another look.
   useLayoutEffect(() => {
-    if (cloth.current && cloth.current.offsetHeight !== fitted.current) fit();
-  }, [answer, problem, done]);
+    if (!reading && cloth.current?.offsetHeight !== fitted.current) fit();
+  }, [reading, answer, problem, done, back, look, settings]);
 
   useEffect(() => {
     if (copy === "Copy") return;
@@ -118,21 +142,49 @@ export default function Panel() {
     return () => window.removeEventListener("keydown", onKey);
   }, [down]);
 
+  function turn(to: number) {
+    setBack(to);
+    setCopy("Copy");
+  }
+
+  function change(part: Partial<Look>) {
+    const next = { ...look, ...part };
+    setLook(next);
+    saveLook(next);
+  }
+
   function copyAnswer() {
-    navigator.clipboard.writeText(answer.trim()).then(
+    navigator.clipboard.writeText(shown.trim()).then(
       () => setCopy("Copied"),
       () => setCopy("Couldn't copy"),
     );
   }
 
+  const style = { "--size": look.size / USUAL_SIZE, "--solid": look.opacity / 100 } as CSSProperties;
+
   return (
-    <div id="overlay-panel" data-reading={reading} data-down={down} data-problem={!!problem}>
-      <div className="cloth" inert={!down}>
+    <div id="overlay-panel" data-reading={reading} data-down={down} data-problem={!!problem && !back} style={style}>
+      <div className="cloth" ref={cloth} inert={!down}>
         {!reading && (
-          <div className="answer" ref={cloth} style={{ maxHeight: window.screen.availHeight * 0.7 }}>
-            {problem && <p role="alert">{problem}</p>}
-            <Answer blocks={blocks} />
-            {!answer && !problem && <p>The answer came back empty. Ask again from the menu bar.</p>}
+          <div key={back} className="answer" style={{ maxHeight: window.screen.availHeight * 0.7 }}>
+            {problem && !back && <p role="alert">{problem}</p>}
+            <Answer blocks={back ? toBlocks(shown, false) : newest} />
+            {!shown && !problem && <p>The answer came back empty. Ask again from the menu bar.</p>}
+          </div>
+        )}
+        {!reading && settings && (
+          <div className="settings" id="settings">
+            <span>Text</span>
+            <button aria-label="Smaller text" disabled={look.size <= SIZE.min} onClick={() => change({ size: look.size - SIZE.step })}>
+              A&minus;
+            </button>
+            <button aria-label="Larger text" disabled={look.size >= SIZE.max} onClick={() => change({ size: look.size + SIZE.step })}>
+              A+
+            </button>
+            <label>
+              Opacity
+              <input type="range" {...OPACITY} value={look.opacity} onChange={(e) => change({ opacity: e.target.valueAsNumber })} />
+            </label>
           </div>
         )}
       </div>
@@ -141,8 +193,27 @@ export default function Panel() {
           <span role="status">Reading your screen</span>
         ) : (
           <>
-            {answer && done ? <button onClick={copyAnswer}>{copy}</button> : <span />}
+            {earlier.length > 0 && (
+              <>
+                <button className="arrow" aria-label="Earlier answer" disabled={back === earlier.length} onClick={() => turn(back + 1)}>
+                  &lsaquo;
+                </button>
+                <span className="place">{earlier.length + 1 - back} of {earlier.length + 1}</span>
+                <button className="arrow" aria-label="Later answer" disabled={back === 0} onClick={() => turn(back - 1)}>
+                  &rsaquo;
+                </button>
+              </>
+            )}
+            {shown && (done || back > 0) && <button onClick={copyAnswer}>{copy}</button>}
             <span className="grip" />
+            <button
+              aria-label="Text size and opacity"
+              aria-expanded={settings}
+              aria-controls="settings"
+              onClick={() => setSettings(!settings)}
+            >
+              Aa
+            </button>
             <button onClick={rollUp}>Roll up</button>
           </>
         )}
