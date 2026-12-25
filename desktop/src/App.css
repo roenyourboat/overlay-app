@@ -12,6 +12,24 @@ main {
   padding: 28px;
 }
 
+.updates:not(:empty) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin: -8px -8px 0; /* over the page's own margin, up to the window's edges */
+  padding: 12px 36px;
+  background: #222;
+}
+
+.updates:not(:empty) + main {
+  padding-top: 18px;
+}
+
+.updates button {
+  padding: 6px 12px;
+}
+
 form {
   display: contents;
 }

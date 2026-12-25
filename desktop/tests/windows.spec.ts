@@ -5,7 +5,7 @@ import { expect, type Page, test } from "@playwright/test";
 // itself with say(), then ends it with finish() or fail().
 function fakeRust(byHand: boolean) {
   const callbacks: ((message: unknown) => void)[] = [];
-  const seen = { copied: "", hides: 0, heights: [] as number[], pointerOver: false, region: null as unknown };
+  const seen = { copied: "", hides: 0, heights: [] as number[], pointerOver: false, region: null as unknown, updates: [] as string[] };
   Object.defineProperty(navigator, "clipboard", {
     value: { writeText: async (text: string) => void (seen.copied = text) },
   });
@@ -23,6 +23,10 @@ function fakeRust(byHand: boolean) {
         if (command === "plugin:event|listen") {
           // Lets a test do what the tray item does.
           Object.assign(window, { [args.event]: (payload: unknown) => callbacks[args.handler]({ event: args.event, payload }) });
+        }
+        if (command === "check_update" || command === "install_update") {
+          seen.updates.push(command);
+          return new Promise((finish, fail) => Object.assign(window, { finish, fail }));
         }
         if (command === "ask_image") {
           seen.region = args.region;
@@ -546,4 +550,67 @@ test("the saved box shows where it is, until the window opens again without one"
   await page.getByRole("button", { name: "Use the whole screen" }).click();
   await page.evaluate("choose({ monitor: 'Desk', place: { x: 0, y: 0.1, width: 1, height: 0.9 } })");
   await expect(page.locator(".box")).toHaveCount(0);
+});
+
+// Does what "Check for updates..." in the tray's menu does. The test then answers with
+// finish() or fail().
+async function checkForUpdates(page: Page) {
+  await page.waitForFunction("window['check-updates']");
+  await page.evaluate("window['check-updates']()");
+}
+const updates = (page: Page) => page.evaluate("seen.updates");
+const newer = "finish({ current: '0.1.0', newer: '0.2.0' })";
+
+test("nothing is said about updates, or asked, until the menu item is clicked", async ({ page }) => {
+  await open(page, "/");
+  await page.waitForFunction("window['check-updates']");
+  await expect(page.getByRole("status")).toBeEmpty();
+  expect(await updates(page)).toEqual([]);
+});
+
+test("the newest version is said to be up to date", async ({ page }) => {
+  await open(page, "/");
+  await checkForUpdates(page);
+  await expect(page.getByRole("status")).toHaveText("Checking for updates…");
+  await page.evaluate("finish({ current: '0.1.0', newer: null })");
+  await expect(page.getByRole("status")).toHaveText("Overlay 0.1.0 is up to date.");
+  await expect(page.getByRole("button", { name: "Update and restart" })).toHaveCount(0);
+});
+
+test("a newer version is installed only when asked", async ({ page }) => {
+  await open(page, "/");
+  await checkForUpdates(page);
+  await page.evaluate(newer);
+  await expect(page.getByRole("status")).toContainText("Overlay 0.2.0 is ready. You have 0.1.0.");
+  expect(await updates(page)).toEqual(["check_update"]);
+  await page.getByRole("button", { name: "Update and restart" }).click();
+  await expect(page.getByRole("status")).toHaveText("Updating… Overlay will restart by itself.");
+  expect(await updates(page)).toEqual(["check_update", "install_update"]);
+});
+
+test("a check or an update that fails says why, and can be tried again", async ({ page }) => {
+  await open(page, "/");
+  await checkForUpdates(page);
+  await page.evaluate("fail('No connection.')");
+  await expect(page.getByRole("status")).toContainText("No connection.");
+  await page.getByRole("button", { name: "Check again" }).click();
+  await page.evaluate(newer);
+  await page.getByRole("button", { name: "Update and restart" }).click();
+  await page.evaluate("fail('No space.')");
+  await expect(page.getByRole("status")).toContainText("No space.");
+  await page.getByRole("button", { name: "Check again" }).click();
+  await expect(page.getByRole("status")).toHaveText("Checking for updates…");
+  expect(await updates(page)).toEqual(["check_update", "check_update", "install_update", "check_update"]);
+});
+
+test("the menu item does nothing while an update is on its way", async ({ page }) => {
+  await open(page, "/");
+  await checkForUpdates(page);
+  await checkForUpdates(page);
+  expect(await updates(page)).toEqual(["check_update"]);
+  await page.evaluate(newer);
+  await page.getByRole("button", { name: "Update and restart" }).click();
+  await checkForUpdates(page);
+  await expect(page.getByRole("status")).toHaveText("Updating… Overlay will restart by itself.");
+  expect(await updates(page)).toEqual(["check_update", "install_update"]);
 });
