@@ -1,0 +1,227 @@
+//! Answers a question about the screen: takes a picture, sends it to the answer service and
+//! passes the reply to the window piece by piece.
+
+use std::{thread, time::Duration};
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use image::{DynamicImage, RgbaImage, codecs::jpeg::JpegEncoder, imageops::FilterType};
+use reqwest::{Client, Response};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tauri::{State, WebviewWindow, async_runtime::spawn_blocking, ipc::Channel};
+use xcap::Monitor;
+
+use crate::{
+    panel,
+    session::{OFFLINE, Session},
+};
+
+const API: &str = "https://overlay-app.cuagain1000.workers.dev/api/answer";
+const CUT: &str = "The answer was cut short. Please try again.";
+const NO_PICTURE: &str = "Couldn't take a picture of the screen.";
+const NO_PERMISSION: &str = "This app isn't allowed to see your screen. In System Settings > Privacy & Security, turn on \"desktop\" for screen recording, or add it with +. Then quit this app from the menu bar and open it again.";
+/// Enough to read text on, and well under the size the service accepts.
+const LONGEST_SIDE: u32 = 1280;
+/// Sent with the picture. The service's "math" mode already puts the answer first; left alone,
+/// it expects code. src/Answer.tsx turns the formatting asked for here into the panel.
+const MODE: &str = "math";
+const HOW_TO_ANSWER: &str = r"Answer the question on this screen. It can be about any subject, not only maths.
+
+First line: only the answer, as short as possible, with no label in front of it.
+Then a blank line, then the explanation in two to five short steps, each on its own line.
+Write each step as one or two short sentences that someone new to the subject can follow. Use everyday words, and say why each step works.
+
+Put all maths between \( and \), on the first line too. Put a line of working on its own line between \[ and \].
+Don't use headings, tables or bold. If the answer is code, put it in a ``` block after the first line.
+If you can't find or read the question, say so in one line.";
+
+/// One message from the service. Matches answerStream in web/app/api/answer/route.ts.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(untagged)]
+enum Message {
+    Text { t: String },
+    Failed { e: String },
+    Done { cut: bool },
+}
+
+/// Takes the complete messages out of `buffer` and leaves an unfinished one for next time.
+fn take_messages(buffer: &mut Vec<u8>) -> Vec<Message> {
+    let mut messages = Vec::new();
+    while let Some(end) = buffer.windows(2).position(|pair| pair == b"\n\n") {
+        let event: Vec<u8> = buffer.drain(..end + 2).collect();
+        if let Some(data) = event.strip_prefix(b"data: ") {
+            messages.extend(serde_json::from_slice::<Message>(data));
+        }
+    }
+    messages
+}
+
+fn encode(picture: RgbaImage) -> Result<String, String> {
+    let mut picture = DynamicImage::ImageRgba8(picture);
+    if picture.width().max(picture.height()) > LONGEST_SIDE {
+        picture = picture.resize(LONGEST_SIDE, LONGEST_SIDE, FilterType::Triangle);
+    }
+    let mut jpeg = Vec::new();
+    // JPEG has no transparency.
+    picture
+        .to_rgb8()
+        .write_with_encoder(JpegEncoder::new_with_quality(&mut jpeg, 85))
+        .map_err(|e| format!("{NO_PICTURE} {e}"))?;
+    Ok(STANDARD.encode(jpeg))
+}
+
+/// Whether macOS lets this app see the screen. If not, asks macOS to offer it: that adds the app
+/// to the list in System Settings, so the user only has to turn on its switch.
+#[cfg(target_os = "macos")]
+fn may_see_screen() -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        safe fn CGPreflightScreenCaptureAccess() -> bool;
+        safe fn CGRequestScreenCaptureAccess() -> bool;
+    }
+    CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn may_see_screen() -> bool {
+    true
+}
+
+/// Refuses without permission, because macOS may still give a picture, with the windows missing.
+fn capture(allowed: bool) -> Result<String, String> {
+    if !allowed {
+        return Err(NO_PERMISSION.into());
+    }
+    let failed = |e| format!("{NO_PICTURE} {e}");
+    let mut monitors = Monitor::all().map_err(failed)?;
+    let main = monitors
+        .iter()
+        .position(|m| m.is_primary().unwrap_or(false))
+        .unwrap_or(0);
+    if monitors.is_empty() {
+        return Err(NO_PICTURE.into());
+    }
+    encode(monitors.swap_remove(main).capture_image().map_err(failed)?)
+}
+
+/// Sends the picture, with a new access token if the first one has run out.
+async fn send(picture: &str, session: &Session) -> Result<Response, String> {
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|_| OFFLINE)?;
+    let body = json!({
+        "mode": MODE,
+        "text": HOW_TO_ANSWER,
+        "image": picture,
+        "mimeType": "image/jpeg",
+    });
+    let post = |token: &str| client.post(API).bearer_auth(token).json(&body).send();
+
+    let token = session.access_token(None).await?;
+    let mut reply = post(&token).await.map_err(|_| OFFLINE)?;
+    if reply.status() == 401 {
+        let token = session.access_token(Some(&token)).await?;
+        reply = post(&token).await.map_err(|_| OFFLINE)?;
+    }
+    if reply.status() == 200 {
+        return Ok(reply);
+    }
+    let refusal: Value = reply.json().await.map_err(|_| OFFLINE)?;
+    Err(refusal["error"].as_str().unwrap_or(OFFLINE).into())
+}
+
+/// Hides the window while the picture is taken, so an old answer isn't in it.
+#[tauri::command]
+pub async fn ask_image(
+    window: WebviewWindow,
+    session: State<'_, Session>,
+    on_text: Channel<String>,
+) -> Result<(), String> {
+    let was_visible = window.is_visible().unwrap_or(false);
+    panel::hide(&window);
+    let picture = spawn_blocking(move || {
+        if was_visible {
+            thread::sleep(Duration::from_millis(150));
+        }
+        capture(may_see_screen())
+    })
+    .await;
+    panel::hang(&window);
+    let _ = window.show();
+
+    let picture = picture.map_err(|_| NO_PICTURE)??;
+    let mut reply = send(&picture, &session).await?;
+    let mut buffer = Vec::new();
+    while let Some(chunk) = reply.chunk().await.map_err(|_| OFFLINE)? {
+        buffer.extend_from_slice(&chunk);
+        for message in take_messages(&mut buffer) {
+            match message {
+                Message::Text { t } => on_text.send(t).map_err(|e| e.to_string())?,
+                Message::Failed { e } => return Err(e),
+                Message::Done { cut: true } => return Err(CUT.into()),
+                Message::Done { cut: false } => return Ok(()),
+            }
+        }
+    }
+    Err(CUT.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_split_between_chunks_is_read_once_it_is_whole() {
+        let whole = "data: {\"t\":\"caf\u{e9}\"}\n\n".as_bytes();
+        let middle_of_the_accent = whole.len() - 5;
+        let mut buffer = whole[..middle_of_the_accent].to_vec();
+        assert_eq!(take_messages(&mut buffer), []);
+        buffer.extend_from_slice(&whole[middle_of_the_accent..]);
+        let text = Message::Text {
+            t: "caf\u{e9}".into(),
+        };
+        assert_eq!(take_messages(&mut buffer), [text]);
+        assert!(buffer.is_empty());
+    }
+
+    #[test]
+    fn every_kind_of_message_is_told_apart() {
+        let mut buffer = concat!(
+            "data: {\"t\":\"4\"}\n\n",
+            "data: {\"e\":\"busy\"}\n\n",
+            "data: {\"done\":true,\"cut\":true,\"ms\":9,\"ttft\":null,\"remaining\":3}\n\n",
+        )
+        .as_bytes()
+        .to_vec();
+        assert_eq!(
+            take_messages(&mut buffer),
+            [
+                Message::Text { t: "4".into() },
+                Message::Failed { e: "busy".into() },
+                Message::Done { cut: true },
+            ]
+        );
+    }
+
+    #[test]
+    fn without_permission_there_is_a_reason_and_no_picture() {
+        assert_eq!(capture(false), Err(NO_PERMISSION.into()));
+    }
+
+    #[test]
+    fn a_large_screen_is_shrunk_to_a_jpeg_the_service_accepts() {
+        // Noise is the hardest picture to compress.
+        let mut seed = 1u32;
+        let screen = RgbaImage::from_fn(3456, 2234, |_, _| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            image::Rgba(seed.to_be_bytes())
+        });
+        let sent = encode(screen).unwrap();
+        assert!(sent.len() <= 2_600_000, "{} characters", sent.len());
+        let jpeg = STANDARD.decode(sent).unwrap();
+        let picture = image::load_from_memory(&jpeg).unwrap();
+        assert_eq!((picture.width(), picture.height()), (1280, 827));
+    }
+}
