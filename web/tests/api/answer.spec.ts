@@ -195,6 +195,69 @@ test("a reply with no text is an error, not a blank answer", async () => {
   expect(saved(net.calls)[0]).toMatchObject({ status: "error", error: "no text: SAFETY" });
 });
 
+const askedTimes = (calls: Call[]) => calls.filter((c) => c.url.includes("googleapis.com")).length;
+const googleError = (code: number) => `data: ${JSON.stringify({ error: { code } })}\r\n\r\n`;
+type Google = NonNullable<World["google"]>;
+const works: Google = () => ({ body: chunk("Hello ") + chunk("world", "\r\n", "STOP") });
+// Google's replies in order; the last one repeats.
+const inTurn = (...replies: Google[]): Google => () => (replies.length > 1 ? replies.shift()! : replies[0])();
+
+for (const [name, fails] of [
+  ["is overloaded", () => ({ status: 503, body: "overloaded" })],
+  ["fails inside the stream", () => ({ body: googleError(500) })],
+  ["sends nothing", () => ({ body: chunk("", "\r\n", "STOP") })],
+  ["drops the connection", () => { throw new TypeError("fetch failed"); }],
+] as [string, Google][]) {
+  test(`when Google ${name}, it is asked once more and the customer only sees the answer`, async () => {
+    const net = fakeFetch(world({ google: inTurn(fails, works) }));
+    const body = frames(await (await ask()).text().finally(net.restore));
+    expect(body.map((f) => f.t ?? "").join("")).toBe("Hello world");
+    expect(body.some((f) => f.e)).toBe(false);
+    expect(askedTimes(net.calls)).toBe(2);
+    expect(net.calls.filter((c) => c.url.includes("/rpc/consume_quota"))).toHaveLength(1);
+    expect(saved(net.calls)).toEqual([expect.objectContaining({ status: "ok", error: null })]);
+  });
+}
+
+test("Google is not asked a third time", async () => {
+  const net = fakeFetch(world({ google: () => ({ status: 503, body: "overloaded" }) }));
+  const body = frames(await (await ask()).text().finally(net.restore));
+  expect(body.filter((f) => f.e)).toHaveLength(1);
+  expect(askedTimes(net.calls)).toBe(2);
+  expect(saved(net.calls)).toEqual([expect.objectContaining({ status: "error", error: "google 503" })]);
+});
+
+for (const [name, fails] of [
+  ["its limit is used up", () => ({ status: 429, body: "quota" })],
+  ["the question is refused", () => ({ status: 400, body: "bad request" })],
+  ["the picture is blocked", () => ({ body: 'data: {"promptFeedback":{"blockReason":"SAFETY"}}\r\n\r\n' })],
+  ["part of the answer was already shown", () => ({ body: chunk("Hel") + googleError(503) })],
+] as [string, Google][]) {
+  test(`Google is not asked again when ${name}`, async () => {
+    const net = fakeFetch(world({ google: inTurn(fails, works) }));
+    const body = frames(await (await ask()).text().finally(net.restore));
+    expect(body.filter((f) => f.e)).toHaveLength(1);
+    expect(askedTimes(net.calls)).toBe(1);
+  });
+}
+
+test("the cost of a failed try is counted too", async () => {
+  const net = fakeFetch(world({ google: inTurn(() => ({ body: chunk("", "\r\n", "STOP") }), works) }));
+  await (await ask()).text().finally(net.restore);
+  expect(saved(net.calls)[0]).toMatchObject({ input_tokens: 2000, output_tokens: 1000 });
+});
+
+test("Google is not asked again once the app is closed", async () => {
+  const net = fakeFetch(world({ google: inTurn(() => ({ status: 503, body: "overloaded" }), works) }));
+  const app = new AbortController();
+  await ask(undefined, undefined, app.signal);
+  await expect.poll(() => askedTimes(net.calls)).toBe(1);
+  app.abort();
+  await expect.poll(() => saved(net.calls)).toEqual([expect.objectContaining({ status: "stopped" })]);
+  net.restore();
+  expect(askedTimes(net.calls)).toBe(1);
+});
+
 // The stream is cancelled in Node; on Cloudflare only the request's signal reports it.
 for (const how of ["stream", "signal"]) {
   test(`closing the app mid-answer stops Google and saves the cost so far (${how})`, async () => {
