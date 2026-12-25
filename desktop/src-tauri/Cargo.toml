@@ -38,3 +38,9 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+# Without these, taking and shrinking a picture of the screen takes over a second in a test build.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.xcap]
+opt-level = 3
