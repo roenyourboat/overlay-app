@@ -307,3 +307,143 @@ test("a problem stays up, next to what arrived before it", async ({ page }) => {
   await page.clock.runFor(90_000);
   expect(await hides(page)).toBe(0);
 });
+
+// Asks, and sends a whole answer.
+async function answerWith(page: Page, text: string) {
+  await page.evaluate("ask()");
+  await say(page, text);
+  await page.evaluate("finish()");
+  await expect(page.locator(".lead")).toHaveText(text);
+  await expect(page.locator("#overlay-panel")).toHaveAttribute("data-down", "true");
+}
+
+test("the panel drops even when the reply comes at once", async ({ page }) => {
+  await askByHand(page);
+  await answerWith(page, "one");
+  await page.evaluate("ask(); fail('No permission.')");
+  await expect(page.getByRole("alert")).toHaveText("No permission.");
+  await expect(page.locator("#overlay-panel")).toHaveAttribute("data-down", "true");
+});
+
+const earlier = (page: Page) => page.getByRole("button", { name: "Earlier answer" });
+const later = (page: Page) => page.getByRole("button", { name: "Later answer" });
+
+test("the first answer has nothing to look back at", async ({ page }) => {
+  await askByHand(page);
+  await answerWith(page, "one");
+  await expect(earlier(page)).toHaveCount(0);
+});
+
+test("the last five answers can be looked back through", async ({ page }) => {
+  await askByHand(page);
+  for (const text of ["one", "two", "three", "four", "five", "six"]) await answerWith(page, text);
+  await expect(later(page)).toBeDisabled();
+  for (const text of ["five", "four", "three", "two"]) {
+    await earlier(page).click();
+    await expect(page.locator(".lead")).toHaveText(text);
+  }
+  await expect(page.getByText("1 of 5")).toBeVisible();
+  await expect(earlier(page)).toBeDisabled();
+
+  await later(page).click();
+  await expect(page.locator(".lead")).toHaveText("three");
+});
+
+test("copying takes the answer that is showing", async ({ page }) => {
+  await askByHand(page);
+  await answerWith(page, "one");
+  await answerWith(page, "two");
+  await earlier(page).click();
+  await page.getByRole("button", { name: "Copy" }).click();
+  await expect(page.getByRole("button", { name: "Copied" })).toBeVisible();
+  expect(await page.evaluate("seen.copied")).toBe("one");
+
+  await later(page).click();
+  await expect(page.getByRole("button", { name: "Copy" })).toBeVisible();
+});
+
+test("a new question shows its own answer, not the one looked back at", async ({ page }) => {
+  await askByHand(page);
+  await answerWith(page, "one");
+  await answerWith(page, "two");
+  await earlier(page).click();
+  await answerWith(page, "three");
+  await expect(page.getByText("3 of 3")).toBeVisible();
+});
+
+test("an answer that failed is not kept, and earlier ones can still be read", async ({ page }) => {
+  await askByHand(page);
+  await answerWith(page, "one");
+  await page.evaluate("ask()");
+  await say(page, "half");
+  await page.evaluate("fail('The answer was cut short.')");
+  await expect(page.getByRole("alert")).toBeVisible();
+  await earlier(page).click();
+  await expect(page.locator(".answer > *")).toHaveText(["one"]);
+
+  await answerWith(page, "three");
+  await earlier(page).click();
+  await expect(page.locator(".lead")).toHaveText("one");
+  await expect(earlier(page)).toBeDisabled();
+});
+
+const openSettings = (page: Page) => page.getByRole("button", { name: "Text size and opacity" }).click();
+const textSize = (page: Page) => page.locator(".lead").evaluate((lead) => parseFloat(getComputedStyle(lead).fontSize));
+const colours = (page: Page) =>
+  page.evaluate(() => [".cloth", ".lead"].map((name, i) => getComputedStyle(document.querySelector(name)!)[i ? "color" : "backgroundColor"]));
+
+// Starts the panel again, as when the app is opened again on the same computer.
+async function restart(page: Page) {
+  await page.reload();
+  await page.waitForFunction("window.ask");
+}
+
+test("larger text is kept for next time, and the window grows to fit it", async ({ page }) => {
+  await askByHand(page);
+  await answerWith(page, "42");
+  await openSettings(page);
+  await expect.poll(() => page.evaluate("seen.heights.length")).toBe(2);
+  const before = await textSize(page);
+  await page.getByRole("button", { name: "Larger text" }).click();
+  const after = await textSize(page);
+  expect(after).toBeGreaterThan(before);
+  await expect.poll(() => page.evaluate("seen.heights.at(-1) > seen.heights.at(-2)")).toBe(true);
+
+  await restart(page);
+  await answerWith(page, "42");
+  expect(await textSize(page)).toBe(after);
+});
+
+test("the text size stops at its smallest and largest", async ({ page }) => {
+  await askByHand(page);
+  await answerWith(page, "42");
+  await openSettings(page);
+  for (const name of ["Smaller text", "Larger text"]) {
+    const button = page.getByRole("button", { name });
+    for (let i = 0; i < 10 && (await button.isEnabled()); i++) await button.click();
+    await expect(button).toBeDisabled();
+  }
+});
+
+test("opacity changes what is behind the text, not the text, and is kept for next time", async ({ page }) => {
+  await askByHand(page);
+  await answerWith(page, "42");
+  expect(await colours(page)).toEqual(["rgba(0, 0, 0, 0.92)", "rgb(255, 255, 255)"]);
+  await openSettings(page);
+  await page.getByRole("slider", { name: "Opacity" }).fill("70");
+  expect(await colours(page)).toEqual(["rgba(0, 0, 0, 0.7)", "rgb(255, 255, 255)"]);
+
+  await restart(page);
+  await answerWith(page, "42");
+  expect(await colours(page)).toEqual(["rgba(0, 0, 0, 0.7)", "rgb(255, 255, 255)"]);
+});
+
+for (const saved of ["not json", "null", '{"size":900,"opacity":0}', '{"size":"big"}']) {
+  test(`saved settings that make no sense are left out: ${saved}`, async ({ page }) => {
+    await page.addInitScript((saved) => localStorage.setItem("panel-look", saved), saved);
+    await askByHand(page);
+    await answerWith(page, "42");
+    expect(await textSize(page)).toBe(28);
+    expect(await colours(page)).toEqual(["rgba(0, 0, 0, 0.92)", "rgb(255, 255, 255)"]);
+  });
+}
