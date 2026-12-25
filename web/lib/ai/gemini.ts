@@ -29,12 +29,51 @@ type Message = {
   usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number };
 };
 
+// A failure that asking again straight away would only repeat, like a used-up limit.
+class Final extends Error {}
+
+// Google's 5xx errors, like being overloaded, often pass quickly. Its 4xx errors don't.
+const failure = (code = 500) => new (code < 500 ? Final : Error)(`google ${code}`);
+
+// Google asks for a short wait before trying again.
+const RETRY_AFTER_MS = 500;
+
 // Yields the answer piece by piece, with running token totals in between, then why Google
 // stopped: "STOP" for a whole answer, anything else (like "MAX_TOKENS") for part of one.
-// Throws if Google fails or sends no text, and stops Google when `signal` aborts.
+// If Google fails before sending any text, asks it once more, unless that can't help.
+// Throws if there is still no answer, and stops Google when `signal` aborts.
 export async function* streamAnswer(q: Question, signal: AbortSignal): AsyncGenerator<Piece> {
+  let total = { inputTokens: 0, outputTokens: 0 };
+  for (let retried = false; ; retried = true) {
+    const before = total;
+    let answered = false;
+    try {
+      for await (const piece of askGoogle(q, signal)) {
+        if ("inputTokens" in piece) {
+          total = {
+            inputTokens: before.inputTokens + piece.inputTokens,
+            outputTokens: before.outputTokens + piece.outputTokens,
+          };
+          yield total;
+        } else {
+          answered ||= "text" in piece;
+          yield piece;
+        }
+      }
+      return;
+    } catch (err) {
+      if (retried || answered || signal.aborted || err instanceof Final) throw err;
+      console.error("asking google again after:", (err as Error).message);
+    }
+    await new Promise((resolve) => setTimeout(resolve, RETRY_AFTER_MS));
+    signal.throwIfAborted();
+  }
+}
+
+// One try at streamAnswer.
+async function* askGoogle(q: Question, signal: AbortSignal): AsyncGenerator<Piece> {
   const key = process.env.GEMINI_API_KEY;
-  if (!key) throw new Error("GEMINI_API_KEY missing");
+  if (!key) throw new Final("GEMINI_API_KEY missing");
 
   const parts: object[] = [];
   if (q.text) parts.push({ text: q.text });
@@ -53,7 +92,7 @@ export async function* streamAnswer(q: Question, signal: AbortSignal): AsyncGene
   });
   if (!res.ok || !res.body) {
     console.error("google", res.status, (await res.text()).slice(0, 500));
-    throw new Error(`google ${res.status}`);
+    throw failure(res.status);
   }
 
   const reader = res.body.getReader();
@@ -74,7 +113,7 @@ export async function* streamAnswer(q: Question, signal: AbortSignal): AsyncGene
       for (const line of lines) {
         if (!line.startsWith("data:")) continue;
         const msg = JSON.parse(line.slice(5)) as Message;
-        if (msg.error) throw new Error(`google ${msg.error.code}`);
+        if (msg.error) throw failure(msg.error.code);
 
         // Thinking is billed as output but counted separately.
         const u = msg.usageMetadata;
@@ -97,6 +136,7 @@ export async function* streamAnswer(q: Question, signal: AbortSignal): AsyncGene
   } finally {
     await reader.cancel().catch(() => {});
   }
-  if (!answered) throw new Error(`no text: ${reason}`);
+  // An empty reply for no given reason may not be empty next time. A blocked picture will be.
+  if (!answered) throw new (["STOP", "unknown"].includes(reason) ? Error : Final)(`no text: ${reason}`);
   yield { finish: reason };
 }
