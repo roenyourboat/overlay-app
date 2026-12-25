@@ -1,6 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "desktop",
+  "productName": "Overlay",
+  "mainBinaryName": "Overlay",
   "version": "0.1.0",
   "identifier": "com.roenyourboat.overlayapp",
   "build": {
@@ -57,6 +58,15 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "macOS": {
+      "signingIdentity": "-"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZBNjY1NDZBRDY2OEQ2Q0QKUldUTjFtaldhbFJtK2xFSEcwQ0p2clJhZ0JwWlpmc0w3QWN3SmJScnhBRSthMVZFNnlLeVk0UTEK",
+      "endpoints": ["https://github.com/roenyourboat/overlay-app/releases/latest/download/latest.json"]
+    }
   }
 }
