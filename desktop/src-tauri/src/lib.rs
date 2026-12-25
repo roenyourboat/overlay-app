@@ -29,10 +29,11 @@ fn add_tray(app: &AppHandle) -> tauri::Result<()> {
     let choose = MenuItem::with_id(app, "choose", "Choose an area\u{2026}", true, None::<&str>)?;
     let hide = MenuItem::with_id(app, "hide", "Hide answer", true, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", "Open", true, None::<&str>)?;
+    let updates = MenuItem::with_id(app, "updates", "Check for updates\u{2026}", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let mut tray = TrayIconBuilder::new()
         .tooltip("Overlay")
-        .menu(&Menu::with_items(app, &[&ask, &choose, &hide, &open, &quit])?)
+        .menu(&Menu::with_items(app, &[&ask, &choose, &hide, &open, &updates, &quit])?)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             // The overlay's panel takes it from here: see Panel.tsx.
@@ -44,6 +45,7 @@ fn add_tray(app: &AppHandle) -> tauri::Result<()> {
                 }
             }
             "open" => show_window(app),
+            "updates" => update::ask(app),
             "quit" => app.exit(0),
             _ => {}
         })

@@ -1,12 +1,18 @@
 use serde::Serialize;
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 
-/// What a check found.
+/// Matches Found in src/Updates.tsx.
 #[derive(Serialize)]
 pub struct Found {
     current: String,
     newer: Option<String>,
+}
+
+/// Opens the main window, which asks for the check and shows what it finds.
+pub fn ask(app: &AppHandle) {
+    crate::show_window(app);
+    let _ = app.emit_to("main", "check-updates", ());
 }
 
 async fn newer(app: &AppHandle) -> Result<Option<Update>, Error> {
