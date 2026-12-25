@@ -5,7 +5,7 @@ import { expect, type Page, test } from "@playwright/test";
 // itself with say(), then ends it with finish() or fail().
 function fakeRust(byHand: boolean) {
   const callbacks: ((message: unknown) => void)[] = [];
-  const seen = { copied: "", hides: 0, heights: [] as number[] };
+  const seen = { copied: "", hides: 0, heights: [] as number[], pointerOver: false };
   Object.defineProperty(navigator, "clipboard", {
     value: { writeText: async (text: string) => void (seen.copied = text) },
   });
@@ -19,6 +19,7 @@ function fakeRust(byHand: boolean) {
         if (command === "status") return { state: "needsKey", message: null };
         if (command === "hide_panel") seen.hides++;
         if (command === "fit_panel") seen.heights.push(args.height);
+        if (command === "pointer_over_panel") return seen.pointerOver;
         if (command === "plugin:event|listen") {
           // Lets a test do what the tray item does.
           Object.assign(window, { [args.event]: () => callbacks[args.handler]({ event: args.event }) });
@@ -62,6 +63,10 @@ async function askByHand(page: Page) {
 
 const say = (page: Page, text: string) => page.evaluate(`say(${JSON.stringify(text)})`);
 const hides = (page: Page) => page.evaluate("seen.hides");
+// As when an app in full screen is in front of the panel.
+const cover = (page: Page, covered: boolean) =>
+  page.evaluate(`Object.defineProperty(document, "hidden", { value: ${covered}, configurable: true })`);
+
 test.afterEach(() => expect(crashes).toEqual([]));
 
 test("the main window draws", async ({ page }) => {
@@ -221,6 +226,76 @@ test("a panel rolled up during the answer stays up", async ({ page }) => {
   await page.evaluate("finish()");
   await expect(page.locator(".answer > *")).toHaveCount(2);
   await expect(page.locator("#overlay-panel")).toHaveAttribute("data-down", "false");
+});
+
+test("the panel hides 30 seconds after the answer ends", async ({ page }) => {
+  await askByHand(page);
+  await say(page, "42");
+  await page.clock.runFor(60_000);
+  expect(await hides(page)).toBe(0);
+
+  await page.evaluate("finish()");
+  await expect(page.getByRole("button", { name: "Copy" })).toBeVisible();
+  await page.clock.runFor(25_000);
+  expect(await hides(page)).toBe(0);
+  await page.clock.runFor(6_000);
+  await expect.poll(() => hides(page)).toBe(1);
+});
+
+test("the panel hides on time even when the system slows the page's timers", async ({ page }) => {
+  await askByHand(page);
+  await say(page, "42");
+  await page.evaluate("finish()");
+  await expect(page.getByRole("button", { name: "Copy" })).toBeVisible();
+  await page.clock.fastForward(31_000); // runs each timer once, however many times it was due
+  await expect.poll(() => hides(page)).toBe(1);
+});
+
+test("the panel waits while the pointer is over it, then for 30 seconds more", async ({ page }) => {
+  await askByHand(page);
+  await page.evaluate("seen.pointerOver = true");
+  await say(page, "42");
+  await page.evaluate("finish()");
+  await expect(page.getByRole("button", { name: "Copy" })).toBeVisible();
+  await page.clock.runFor(90_000);
+  expect(await hides(page)).toBe(0);
+
+  await page.evaluate("seen.pointerOver = false");
+  await page.clock.runFor(25_000);
+  expect(await hides(page)).toBe(0);
+  await page.clock.runFor(6_000);
+  await expect.poll(() => hides(page)).toBe(1);
+});
+
+test("the 30 seconds start once the answer can be seen", async ({ page }) => {
+  await askByHand(page);
+  await cover(page, true);
+  await say(page, "42");
+  await page.evaluate("finish()");
+  await expect(page.getByRole("button", { name: "Copy" })).toBeVisible();
+  // The pointer can be where the panel is without the panel being in view.
+  await page.evaluate("seen.pointerOver = true");
+  await page.clock.runFor(5_000);
+  await page.evaluate("seen.pointerOver = false");
+  await page.clock.runFor(60_000);
+  expect(await hides(page)).toBe(0);
+
+  await cover(page, false);
+  await page.clock.runFor(29_000);
+  expect(await hides(page)).toBe(0);
+  await page.clock.runFor(3_000);
+  await expect.poll(() => hides(page)).toBe(1);
+});
+
+test("an answer that has been seen still hides on time once it is covered", async ({ page }) => {
+  await askByHand(page);
+  await say(page, "42");
+  await page.evaluate("finish()");
+  await expect(page.getByRole("button", { name: "Copy" })).toBeVisible();
+  await page.clock.runFor(10_000);
+  await cover(page, true);
+  await page.clock.runFor(22_000);
+  await expect.poll(() => hides(page)).toBe(1);
 });
 
 test("a problem stays up, next to what arrived before it", async ({ page }) => {

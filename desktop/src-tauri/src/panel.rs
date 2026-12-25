@@ -1,6 +1,6 @@
 //! Hangs the answer panel from the menu bar and fits its window to it.
 
-use tauri::{LogicalPosition, LogicalSize, Manager, PhysicalRect, WebviewWindow};
+use tauri::{LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalRect, WebviewWindow};
 
 /// The window around the rolled-up panel, with room for its glow. Matches Panel.css.
 const WIDTH: f64 = 428.0;
@@ -51,10 +51,39 @@ pub fn fit_panel(window: WebviewWindow, height: f64) -> Result<(), String> {
     fit().map_err(|e: tauri::Error| e.to_string())
 }
 
+fn is_over(panel: &PhysicalRect<i32, u32>, pointer: PhysicalPosition<f64>) -> bool {
+    let x = pointer.x - f64::from(panel.position.x);
+    let y = pointer.y - f64::from(panel.position.y);
+    (0.0..f64::from(panel.size.width)).contains(&x)
+        && (0.0..f64::from(panel.size.height)).contains(&y)
+}
+
+/// Whether the pointer is over the panel. The page can't tell by itself: a Mac only reports the
+/// pointer to a page while its window has the focus, which goes when another app is clicked.
+#[tauri::command]
+pub fn pointer_over_panel(window: WebviewWindow) -> Result<bool, String> {
+    let look = || {
+        let mut pointer = window.cursor_position()?;
+        // A Mac counts the pointer in the main screen's pixels, and a window in its own screen's.
+        if cfg!(target_os = "macos")
+            && let Some(main) = window.primary_monitor()?
+        {
+            let ratio = window.scale_factor()? / main.scale_factor();
+            pointer = PhysicalPosition::new(pointer.x * ratio, pointer.y * ratio);
+        }
+        let panel = PhysicalRect {
+            position: window.outer_position()?,
+            size: window.outer_size()?,
+        };
+        Ok(is_over(&panel, pointer))
+    };
+    look().map_err(|e: tauri::Error| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tauri::{PhysicalPosition, PhysicalSize};
+    use tauri::PhysicalSize;
 
     #[test]
     fn it_hangs_under_the_menu_bar_at_the_right_edge() {
@@ -64,5 +93,27 @@ mod tests {
             size: PhysicalSize::new(2940, 1846),
         };
         assert_eq!(top_right(&area, 2.0), LogicalPosition::new(1042.0, 33.0));
+    }
+
+    #[test]
+    fn the_pointer_is_over_the_panel_only_inside_its_edges() {
+        let panel = PhysicalRect {
+            position: PhysicalPosition::new(2084, 66),
+            size: PhysicalSize::new(856, 400),
+        };
+        for (x, y, over) in [
+            (2084.0, 66.0, true),
+            (2939.5, 465.5, true),
+            (2083.5, 200.0, false),
+            (2940.0, 200.0, false),
+            (2500.0, 65.5, false),
+            (2500.0, 466.0, false),
+        ] {
+            assert_eq!(
+                is_over(&panel, PhysicalPosition::new(x, y)),
+                over,
+                "{x}, {y}"
+            );
+        }
     }
 }
