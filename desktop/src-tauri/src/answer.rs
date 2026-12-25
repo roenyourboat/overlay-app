@@ -170,6 +170,8 @@ pub async fn ask_image(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
 
     #[test]
@@ -223,5 +225,15 @@ mod tests {
         let jpeg = STANDARD.decode(sent).unwrap();
         let picture = image::load_from_memory(&jpeg).unwrap();
         assert_eq!((picture.width(), picture.height()), (1280, 827));
+    }
+
+    /// Test builds of the app are used for real questions, so they have to be quick as well.
+    #[test]
+    fn a_5k_screen_is_shrunk_in_under_a_second_in_a_test_build() {
+        let screen = RgbaImage::new(5120, 2880);
+        let started = Instant::now();
+        encode(screen).unwrap();
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(1), "took {took:?}");
     }
 }
