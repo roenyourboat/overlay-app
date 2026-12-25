@@ -21,3 +21,9 @@ export function savedRegion(monitor: string): Region | null {
   const region = savedRegions()[monitor];
   return isRegion(region) ? region : null;
 }
+
+// Without a region, that monitor goes back to the whole screen.
+export function saveRegion(monitor: string, region: Region | null) {
+  const { [monitor]: _, ...others } = savedRegions();
+  localStorage.setItem(KEY, JSON.stringify(region ? { ...others, [monitor]: region } : others));
+}

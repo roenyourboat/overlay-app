@@ -1,0 +1,81 @@
+/* App.css is loaded here too, so this undoes the main window's look. */
+:root:has(#region-picker) {
+  color-scheme: normal;
+  background: transparent;
+}
+
+:root:has(#region-picker) body {
+  margin: 0;
+  overflow: hidden;
+}
+
+#region-picker {
+  --shade: rgb(0 0 0 / 0.45);
+
+  color: #fff;
+  font: 600 13px/1 "Avenir Next", system-ui, sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.sheet {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.sheet.dim {
+  background: var(--shade);
+}
+
+.box {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid #ff93dc;
+  border-radius: 4px;
+  /* Not quite see-through, because a click on nothing at all goes to the app behind. */
+  background: rgb(255 255 255 / 0.05);
+  box-shadow: 0 0 0 200vmax var(--shade);
+}
+
+.bar {
+  position: fixed;
+  top: 24px;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 6px 20px;
+  border-radius: 22px;
+  background: rgb(0 0 0 / 0.92);
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+/* Out of the way of what the box is drawn around. */
+[data-drawing="true"] .bar {
+  visibility: hidden;
+}
+
+.bar span {
+  margin-right: 10px;
+}
+
+.bar button {
+  height: 32px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 16px;
+  color: inherit;
+  background: rgb(255 255 255 / 0.14);
+}
+
+.bar button:hover {
+  background: rgb(255 255 255 / 0.26);
+}
+
+.bar :focus-visible {
+  outline-color: currentColor;
+}

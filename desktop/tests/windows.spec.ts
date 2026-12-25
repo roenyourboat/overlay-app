@@ -477,3 +477,73 @@ for (const [name, saved] of [
     expect(await page.evaluate("seen.region")).toBeNull();
   });
 }
+
+// Opens the window that covers the screen. It starts a tenth of the way down the monitor called
+// "Desk", because the menu bar is above it.
+async function choose(page: Page, saved?: object) {
+  await page.setViewportSize({ width: 1000, height: 900 });
+  await open(page, "/#/region");
+  if (saved) await page.evaluate((saved) => localStorage.setItem("regions", JSON.stringify(saved)), saved);
+  await page.waitForFunction("window.choose");
+  await page.evaluate("choose({ monitor: 'Desk', place: { x: 0, y: 0.1, width: 1, height: 0.9 } })");
+}
+
+async function drag(page: Page, from: [number, number], to: [number, number]) {
+  await page.mouse.move(...from);
+  await page.mouse.down();
+  await page.mouse.move(...to, { steps: 4 });
+  await page.mouse.up();
+}
+
+const saved = (page: Page) => page.evaluate(() => JSON.parse(localStorage.getItem("regions") ?? "null"));
+
+test("dragging a box saves it for that monitor only, and closes the window", async ({ page }) => {
+  await choose(page, { Laptop: HALF });
+  await drag(page, [200, 100], [700, 500]);
+  await expect.poll(() => hides(page)).toBe(1);
+  const { Desk, Laptop } = await saved(page);
+  expect(Laptop).toEqual(HALF);
+  for (const [side, at] of Object.entries({ x: 0.2, y: 0.2, width: 0.5, height: 0.4 })) expect(Desk[side]).toBeCloseTo(at);
+});
+
+test("a box can be dragged from any corner, and stops at the edge of the screen", async ({ page }) => {
+  await choose(page);
+  await drag(page, [500, 450], [-50, -50]);
+  await expect.poll(() => hides(page)).toBe(1);
+  const { Desk } = await saved(page);
+  for (const [side, at] of Object.entries({ x: 0, y: 0.1, width: 0.5, height: 0.45 })) expect(Desk[side]).toBeCloseTo(at);
+});
+
+test("a click is not a box", async ({ page }) => {
+  await choose(page, { Desk: HALF });
+  await drag(page, [300, 300], [304, 303]);
+  await drag(page, [300, 300], [800, 303]);
+  expect(await saved(page)).toEqual({ Desk: HALF });
+  expect(await hides(page)).toBe(0);
+});
+
+test("Escape closes the window, even halfway through a box, and keeps what was saved", async ({ page }) => {
+  await choose(page, { Desk: HALF });
+  await page.mouse.move(200, 100);
+  await page.mouse.down();
+  await page.mouse.move(700, 500);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await expect.poll(() => hides(page)).toBe(1);
+  expect(await saved(page)).toEqual({ Desk: HALF });
+});
+
+test("going back to the whole screen forgets that monitor's box only", async ({ page }) => {
+  await choose(page, { Desk: HALF, Laptop: HALF });
+  await page.getByRole("button", { name: "Use the whole screen" }).click();
+  await expect.poll(() => hides(page)).toBe(1);
+  expect(await saved(page)).toEqual({ Laptop: HALF });
+});
+
+test("the saved box shows where it is, until the window opens again without one", async ({ page }) => {
+  await choose(page, { Desk: { x: 0.2, y: 0.2, width: 0.5, height: 0.4 } });
+  await expect.poll(() => page.locator(".box").boundingBox()).toEqual({ x: 200, y: 100, width: 500, height: 400 });
+  await page.getByRole("button", { name: "Use the whole screen" }).click();
+  await page.evaluate("choose({ monitor: 'Desk', place: { x: 0, y: 0.1, width: 1, height: 0.9 } })");
+  await expect(page.locator(".box")).toHaveCount(0);
+});

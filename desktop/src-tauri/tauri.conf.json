@@ -29,6 +29,19 @@
         "acceptFirstMouse": true,
         "shadow": false,
         "resizable": false
+      },
+      {
+        "label": "region",
+        "url": "index.html#/region",
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false,
+        "focus": false,
+        "acceptFirstMouse": true,
+        "shadow": false,
+        "resizable": false
       }
     ],
     "security": {
