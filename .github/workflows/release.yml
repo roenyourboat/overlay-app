@@ -1,0 +1,76 @@
+name: Release
+on:
+  push: { tags: ["v*"] }
+  # Builds everything without making a release, to try it out.
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, bundles: nsis }
+          - { os: macos-latest, target: aarch64-apple-darwin, bundles: "app,dmg", mac: aarch64 }
+          - { os: macos-latest, target: x86_64-apple-darwin, bundles: "app,dmg", mac: x64 }
+    runs-on: ${{ matrix.os }}
+    defaults: { run: { shell: bash, working-directory: desktop } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with: { version: 9.15.9 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - name: Check that the tag is the app's version
+        if: github.ref_type == 'tag'
+        run: node scripts/latest.mjs "$GITHUB_REF_NAME"
+      - run: pnpm install --frozen-lockfile
+      - run: rustup target add ${{ matrix.target }}
+      - name: Build and sign
+        run: >-
+          pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+          --config src-tauri/tauri.release.conf.json -- --locked
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Gather the files
+        run: |
+          mkdir out
+          find src-tauri/target/${{ matrix.target }}/release/bundle -type f \
+            \( -name '*.dmg' -o -name '*.exe' -o -name '*.tar.gz' -o -name '*.sig' \) -exec mv {} out/ \;
+          ls -l out
+      # Both kinds of Mac give their update the same name.
+      - name: Say which Mac the update is for
+        if: matrix.mac
+        run: |
+          mv out/Overlay.app.tar.gz out/Overlay_${{ matrix.mac }}.app.tar.gz
+          mv out/Overlay.app.tar.gz.sig out/Overlay_${{ matrix.mac }}.app.tar.gz.sig
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: desktop/out
+          if-no-files-found: error
+
+  # Only once every build has worked, so a release is never missing one.
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: files, merge-multiple: true }
+      - run: node desktop/scripts/latest.mjs "$GITHUB_REF_NAME" files
+      - name: Stop if this tag has a release already
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            echo "::error::$GITHUB_REF_NAME already has a release or a draft. Delete the draft to make it again."
+            exit 1
+          fi
+      # A draft can only be seen by the repository's owners, until it is published by hand.
+      - name: Make a draft release
+        run: >-
+          gh release create "$GITHUB_REF_NAME" files/*.dmg files/*.exe files/*.tar.gz files/latest.json
+          --draft --verify-tag --title "Overlay $GITHUB_REF_NAME" --generate-notes
