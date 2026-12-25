@@ -168,6 +168,17 @@ test("a screenshot is passed to Google with its type", async () => {
   expect(saved(net.calls)[0]).toMatchObject({ mode: "math", image_bytes: 3 });
 });
 
+test("a question to solve is worked out before it is answered, with room for the working", async () => {
+  const net = fakeFetch(world());
+  const res = await ask({ mode: "solve", image: "QUJD" });
+  await res.text().finally(net.restore);
+  expect(res.status).toBe(200);
+  const sent = JSON.parse(net.calls.find((c) => c.url.includes("googleapis.com"))!.body);
+  expect(sent.systemInstruction.parts[0].text).toContain("Work it out first, then give the final answer");
+  expect(sent.generationConfig.maxOutputTokens).toBe(2048);
+  expect(saved(net.calls)[0]).toMatchObject({ mode: "solve" });
+});
+
 test("a Google error is saved but its details are not shown", async () => {
   const net = fakeFetch(world({ google: () => ({ status: 500, body: "secret project 12345" }) }));
   const body = await (await ask()).text().finally(net.restore);

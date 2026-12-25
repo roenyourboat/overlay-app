@@ -2,7 +2,7 @@ const BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 
 export const geminiModel = () => process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 
-export const MODES = ["code", "math", "writing", "choice", "summarize"] as const;
+export const MODES = ["code", "math", "writing", "choice", "summarize", "solve"] as const;
 export type Mode = (typeof MODES)[number];
 
 const SYSTEM: Record<Mode, string> = {
@@ -13,6 +13,9 @@ const SYSTEM: Record<Mode, string> = {
   choice:
     "You read a screenshot of a multiple-choice question. Reply with the option letter and its text on the first line, then one sentence of justification.",
   summarize: "You read a screenshot. Summarise the useful content in at most five bullets. No preamble.",
+  // The desktop app asks for the first working between marks, and leaves it out of the panel.
+  solve:
+    "You read a screenshot of a maths or physics problem. Work it out first, then give the final answer, then the working in at most six lines.",
 };
 
 export type Question = { mode: Mode; text?: string; image?: string; mimeType: string };
@@ -44,7 +47,8 @@ export async function* streamAnswer(q: Question, signal: AbortSignal): AsyncGene
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: SYSTEM[q.mode] }] },
       contents: [{ role: "user", parts }],
-      generationConfig: { maxOutputTokens: 1024 },
+      // Room for the working as well as the answer.
+      generationConfig: { maxOutputTokens: 2048 },
     }),
   });
   if (!res.ok || !res.body) {

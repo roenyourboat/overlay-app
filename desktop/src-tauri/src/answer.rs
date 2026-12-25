@@ -22,12 +22,15 @@ const NO_PICTURE: &str = "Couldn't take a picture of the screen.";
 const NO_PERMISSION: &str = "This app isn't allowed to see your screen. In System Settings > Privacy & Security, turn on \"desktop\" for screen recording, or add it with +. Then quit this app from the menu bar and open it again.";
 /// Enough to read text on, and well under the size the service accepts.
 const LONGEST_SIDE: u32 = 1280;
-/// Sent with the picture. The service's "math" mode already puts the answer first; left alone,
-/// it expects code. src/Answer.tsx turns the formatting asked for here into the panel.
-const MODE: &str = "math";
+/// Sent with the picture. The service's "solve" mode also has the question worked out first; left
+/// alone, it expects code. Asked for the answer straight away, the AI often guesses it wrong.
+/// `answer_in` leaves the working out, and src/Answer.tsx turns the rest into the panel.
+const MODE: &str = "solve";
 const HOW_TO_ANSWER: &str = r"Answer the question on this screen. It can be about any subject, not only maths.
 
-First line: only the answer, as short as possible, with no label in front of it.
+Start by working the question out in short notes between <work> and </work>. Check them before you go on.
+
+Then, on the next line: only the answer, as short as possible, with no label in front of it.
 Then a blank line, then the explanation in two to five short steps, each on its own line.
 Write each step as one or two short sentences that someone new to the subject can follow. Use everyday words, and say why each step works.
 
@@ -54,6 +57,40 @@ fn take_messages(buffer: &mut Vec<u8>) -> Vec<Message> {
         }
     }
     messages
+}
+
+/// The part of a reply to show: all of it but the working, which it starts with.
+fn answer_in(reply: &str) -> &str {
+    let reply = reply.trim_start();
+    if let Some(rest) = reply.strip_prefix("<work>") {
+        return rest
+            .split_once("</work>")
+            .map_or("", |(_, answer)| answer.trim_start());
+    }
+    // This may still turn into the mark.
+    if "<work>".starts_with(reply) {
+        ""
+    } else {
+        reply
+    }
+}
+
+/// The reply so far, and how much of its answer has been shown.
+#[derive(Default)]
+struct Reply {
+    text: String,
+    shown: usize,
+}
+
+impl Reply {
+    /// Adds the next piece and returns what can be shown because of it.
+    fn add(&mut self, piece: &str) -> &str {
+        self.text.push_str(piece);
+        let answer = answer_in(&self.text);
+        let new = &answer[self.shown..];
+        self.shown = answer.len();
+        new
+    }
 }
 
 fn encode(picture: RgbaImage) -> Result<String, String> {
@@ -152,13 +189,19 @@ pub async fn ask_image(
     let _ = window.show();
 
     let picture = picture.map_err(|_| NO_PICTURE)??;
-    let mut reply = send(&picture, &session).await?;
+    let mut response = send(&picture, &session).await?;
+    let mut reply = Reply::default();
     let mut buffer = Vec::new();
-    while let Some(chunk) = reply.chunk().await.map_err(|_| OFFLINE)? {
+    while let Some(chunk) = response.chunk().await.map_err(|_| OFFLINE)? {
         buffer.extend_from_slice(&chunk);
         for message in take_messages(&mut buffer) {
             match message {
-                Message::Text { t } => on_text.send(t).map_err(|e| e.to_string())?,
+                Message::Text { t } => {
+                    let new = reply.add(&t);
+                    if !new.is_empty() {
+                        on_text.send(new.into()).map_err(|e| e.to_string())?;
+                    }
+                }
                 Message::Failed { e } => return Err(e),
                 Message::Done { cut: true } => return Err(CUT.into()),
                 Message::Done { cut: false } => return Ok(()),
@@ -205,6 +248,40 @@ mod tests {
                 Message::Done { cut: true },
             ]
         );
+    }
+
+    /// What each piece of a reply adds to the panel.
+    fn shown(pieces: &[&str]) -> Vec<String> {
+        let mut reply = Reply::default();
+        pieces.iter().map(|piece| reply.add(piece).into()).collect()
+    }
+
+    #[test]
+    fn the_working_is_never_shown() {
+        let pieces = [
+            "<wo",
+            "rk>24 loaves, so 72",
+            " muffins</wo",
+            "rk>\n",
+            "\n72",
+            "\n\nFirst,",
+        ];
+        assert_eq!(shown(&pieces), ["", "", "", "", "72", "\n\nFirst,"]);
+        assert_eq!(shown(&["<work>3 x 24</work>\n72\n"]), ["72\n"]);
+    }
+
+    #[test]
+    fn an_answer_without_working_is_shown_as_it_comes() {
+        assert_eq!(shown(&["7", "2\n\nFirst,"]), ["7", "2\n\nFirst,"]);
+        assert_eq!(
+            shown(&["<", "\n\nThe left side is smaller."]),
+            ["", "<\n\nThe left side is smaller."]
+        );
+    }
+
+    #[test]
+    fn the_ai_is_told_to_mark_its_working_the_way_it_is_looked_for() {
+        assert!(HOW_TO_ANSWER.contains("between <work> and </work>"));
     }
 
     #[test]
